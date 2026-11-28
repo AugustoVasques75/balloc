@@ -178,11 +178,13 @@ export default class Balloc {
 
         if (this.lastHandler >= 0xFFFFFFFF) throw new RangeError("Handler space exhausted");
         const newHandler = ++this.lastHandler;
+        const dataBuffer = new ArrayBuffer(size);
+        const dataBus = new globalThis[`${BUCKET_MAPPING[bucketType].type}Array`](dataBuffer);
         const newPack = this.bus[newHandler] = Object.create(null);
 
         newPack.bucketType = bucketType;
-        newPack.dataBuffer = new ArrayBuffer(size);
-        newPack.dataBus = new globalThis[`${BUCKET_MAPPING[newPack.bucketType].type}Array`](newPack.dataBuffer);
+        newPack.dataBuffer = dataBuffer;
+        newPack.dataBus = dataBus;
         newPack.occupied = 0;
         newPack.borrowed = 0;
 
@@ -193,9 +195,9 @@ export default class Balloc {
      * Substitui o armazenamento de um bloco por um buffer de maior capacidade.
      *
      * newSize é expresso em elementos. Se omitido ou null, a capacidade
-     * dobra; o resultado é limitado por maxByteSize. Os elementos ocupados
-     * são copiados e as referências internas ao buffer e à view são
-     * atualizadas.
+     * dobra; o resultado é limitado pelo maxByteSize, convertido para
+     * elementos conforme BYTES_PER_ELEMENT. Os elementos ocupados são
+     * copiados para o novo buffer.
      *
      * @param {number} handler Handler do bloco.
      * @param {number|null} [newSize=null] Nova capacidade em elementos.
@@ -225,21 +227,17 @@ export default class Balloc {
 
         pack.dataBuffer = newBuffer;
         pack.dataBus = newDataBus;
-        pack.dataAdapter = new DataView(newBuffer);
-        pack.writer = pack.dataAdapter[`set${pack.bucketType}`].bind(pack.dataAdapter);
-        pack.reader = pack.dataAdapter[`get${pack.bucketType}`].bind(pack.dataAdapter);
     }
 
     /**
      * Reduz a capacidade do bloco para uma quantidade calculada a partir
      * de sua ocupação.
      *
-     * O valor calculado é max(2, 32 - clz32(max(2, occupied) - 1)) e é usado
-     * diretamente como quantidade de elementos, não como expoente de uma
-     * potência de dois. O método cria um novo ArrayBuffer e tenta copiar
-     * todos os elementos ocupados; se essa quantidade exceder o novo
-     * comprimento, TypedArray.set() lança RangeError. Não há reciclagem
-     * de regiões nem compactação de heap.
+     * A nova capacidade é a menor potência de dois que comporta os elementos
+     * ocupados, com mínimo de dois elementos. O método cria um novo ArrayBuffer
+     * e copia os elementos ocupados. Se a capacidade calculada não for menor
+     * que a atual, lança RangeError. Não há reciclagem de regiões nem
+     * compactação de heap.
      *
      * @param {number} handler Handler do bloco.
      * @returns {void}
@@ -1104,20 +1102,17 @@ export default class Balloc {
      * Decodifica um envelope CBOR e recria o bloco serializado.
      *
      * Aceita somente ArrayBuffer ou Uint8Array. Valida a estrutura do envelope,
-     * a versão 2, a compatibilidade de bucketType com this.bucketType,
-     * a capacidade, a ocupação e o tipo e comprimento do payload. O construtor
-     * não inicializa this.bucketType nem this.bucketArray; por isso, em uma
-     * instância criada normalmente, a validação de tipo rejeita o envelope
-     * antes da alocação. Se essas propriedades forem definidas externamente,
-     * a capacidade serializada ainda é passada a alloc() como tamanho em bytes,
-     * embora o envelope a registre em elementos.
+     * a versão 2, o tipo de bucket, a capacidade, a ocupação e o tipo e
+     * comprimento do payload. Se a instância tiver bucketSize fixado no
+     * construtor, o tipo serializado deverá corresponder a ele. A capacidade
+     * registrada em elementos é convertida para bytes antes da alocação.
      *
      * @param {Uint8Array|ArrayBuffer} serialized Buffer com o envelope CBOR.
      * @returns {number} Handler do bloco restaurado.
      * @throws {TypeError} Se a entrada, o envelope ou o payload tiverem
      * tipos ou estruturas inválidos.
      * @throws {Error} Se a versão não for 2 ou o tipo de bucket divergir
-     * de this.bucketType (propriedade não inicializada pelo construtor).
+     * de bucketSize quando a instância possui um tipo padrão fixado.
      * @throws {RangeError} Se a capacidade ou a ocupação forem inválidas.
      */
     load(serialized) {
