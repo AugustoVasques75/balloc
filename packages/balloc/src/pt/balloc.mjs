@@ -118,73 +118,24 @@ const isTypedArray = (val) => ArrayBuffer.isView(val) && !(val instanceof DataVi
 export default class Balloc {
 
     /**
-     * Cria uma instância do alocador de memória `Balloc`.
-     *
-     * O alocador mantém dois buffers independentes:
-     * - `dataBus`: armazena os dados dos blocos alocados;
-     * - `controlBus`: armazena os headers e demais metadados de controle.
-     *
-     * Cada bloco possui um header de tamanho fixo (`HEADER_SIZE`) e é
-     * identificado externamente por um handler de 43 bits lógicos, composto
-     * por uma geração de 11 bits e pelo endereço de seu header em 32 bits.
-     *
-     * A capacidade de cada bloco é arredondada para a próxima potência de
-     * dois em elementos, respeitando a largura do bucket configurado.
-     *
-     * @param {number} [size=65535] - Capacidade inicial do `dataBus`, em bytes.
-     * Deve ser um inteiro seguro no intervalo [2, 0x80000000].
-     * @param {BucketType} [bucketSize="32u"] - Identificador do tipo e tamanho do bucket
-     * (ex: '32u' para Uint32, '64f' para Float64, '8i' para Int8).
-     * @param {number} [metadataSize=1024] - Capacidade inicial do `controlBus`,
-     * em bytes. Deve ser um inteiro seguro no intervalo
-     * [HEADER_SIZE, 0x80000000].
-     *
-     * @throws {RangeError} Se `size` estiver fora do intervalo permitido.
-     * @throws {RangeError} Se `bucketSize` não for um identificador de bucket válido.
-     * @throws {RangeError} Se `metadataSize` estiver fora do intervalo permitido.
+     * 
+     * 
+     * @param {number} [size=16] tamanho maximo em bytes dum novo barramento, se for null o limite é 0x80000000 bytes.
      */
-    constructor(size = 65535, bucketSize = "32u", metadataSize = 1024) {
-
+    constructor(size = null, bucketSize = null) {
+        size = size ?? 0x80000000;
         if (!Number.isSafeInteger(size) || size < 2 || size > 0x80000000) throw new RangeError(`Parameter size must be in range [2, 0x80000000] but size is ${size}`);
 
 
-        if (!BUCKET_MAPPING[bucketSize]) {
+        if (bucketSize !== null && !BUCKET_MAPPING[bucketSize]) {
             throw new RangeError(`bucketSize must be in ([ 8 || 16 || 32 || 64][ u || i ]) || ([ 16 || 32 || 64][ f ]) but I found ${bucketSize}`);
         }
 
-        if (!Number.isSafeInteger(metadataSize) || metadataSize < HEADER_SIZE || metadataSize > 0x80000000) throw new RangeError(`Parameter metadataSize must be in range [HEADER_SIZE, 0x80000000] but metadataSize is ${metadataSize}`);
-
-        this.wordType = bucketSize;
-        this.bucketType = BUCKET_MAPPING[bucketSize].type;
-        this.bucketSize = BUCKET_MAPPING[bucketSize].bits >>> 0;
-        this.bucketArray = globalThis[`${this.bucketType}Array`];
-        this.wordSize = this.bucketSize >>> 3;
-        this.wordShift = this.bucketSize >>> 4;
-        this.size = Math.max(1 << (32 - Math.clz32(size - 1)) >>> 0, this.wordSize);
-        this.headerSize = 1 << (32 - Math.clz32(metadataSize - 1)) >>> 0;
-        this.dataPointer = 0 >>> 0;
-        this.controlPointer = 0 >>> 0;
-        this.echoPointer = 0 >>> 0;
-        this.generation = 0 >>> 0;
-        this.dataBus = new Uint8Array(this.size);
-        this.controlBus = new Uint8Array(this.headerSize);
-        this.dataAdapter = new DataView(this.dataBus.buffer);
-        this.controlAdapter = new DataView(this.controlBus.buffer);
-        this.auxiliary = new globalThis[`${this.bucketType}Array`](this.dataBus.buffer);
-        this.writer = this.dataAdapter[`set${this.bucketType}`].bind(this.dataAdapter);
-        this.reader = this.dataAdapter[`get${this.bucketType}`].bind(this.dataAdapter);
-        this.recycle = new Map();
-
-        /** @type {Metadata} */
-        this.metadata = {
-            generation: 0 >>> 0,
-            headerAddress: 0 >>> 0,
-            dataAddress: 0 >>> 0,
-            capacityExponent: 0 >>> 0,
-            byteCapacity: 0 >>> 0,
-            occupied: 0 >>> 0,
-            borrowed: 0 >>> 0
-        };
+        this.maxByteSize = size;
+        this.bucketSize = bucketSize;
+        this.bus = Object.create(null);
+        this.holes = [];
+        this.lastHandler = 0 >>> 0;
 
     }
 
@@ -192,81 +143,36 @@ export default class Balloc {
 
     // ========== ALOCAÇÃO ==========
 
-    /**
-     * Aloca um novo bloco de memória.
-     *
-     * A capacidade solicitada é convertida para a menor potência de dois que
-     * comporte `size` elementos. O bloco é obtido preferencialmente da lista
-     * de regiões recicláveis com a capacidade correspondente; caso não exista
-     * uma região compatível, o bloco é reservado no topo do `dataBus`.
-     *
-     * Em seguida, um header é obtido do espaço de controle. Headers previamente
-     * liberados podem ser reutilizados por meio da pilha interna de reciclagem;
-     * caso contrário, o `controlBus` é expandido quando necessário.
-     *
-     * O header recebe o endereço, a capacidade, a ocupação inicial (zero) e
-     * um cookie de validação. O valor retornado codifica a geração da alocação
-     * e o endereço do header:
-     *
-     *     [11 bits de geração][32 bits de endereço do header]
-     *
-     * @param {number} [size=16] - Número mínimo de elementos que o bloco deve
-     * comportar. Deve ser um inteiro seguro no intervalo [2, 0x80000000].
+    /*
+     * @param {number} [size=16] - Tamanho em bytes que o bloco deve comportar. Deve ser um inteiro seguro no intervalo [2, this.maxByteSize].
      * @returns {number} Handler que identifica o bloco alocado.
      * @throws {RangeError} Se `size` estiver fora do intervalo permitido.
-     * @throws {Error} Se for necessário expandir o `dataBus` enquanto houver
-     * algum bloco emprestado por withView().
+     * @throws {Error} Se for necessário expandir o `dataBus` enquanto houver algum bloco emprestado por withView().
      */
-    alloc(size = 16) {
-        if (!Number.isSafeInteger(size) || size < 2 || size > 0x80000000) throw new RangeError(`Parameter size must be in range [2, 0x80000000] but size is ${size}`);
-
-        const capacity = (32 - Math.clz32(size - 1));
-        const blockSize = (1 << capacity >>> 0) * this.wordSize;
-
-        let dataAddress = this.recyclePop(blockSize);
-
-        if (dataAddress === UNKNOWN) {
-            while (this.dataPointer + blockSize > this.size) this.grow();
-            dataAddress = this.dataPointer;
-            this.dataPointer += blockSize;
+    alloc(size = 16, bucketType = "32u") {
+        bucketType = this.bucketSize ?? bucketType;
+        if (!BUCKET_MAPPING[bucketType]) {
+            throw new RangeError(`bucketSize must be in ([ 8 || 16 || 32 || 64][ u || i ]) || ([ 16 || 32 || 64][ f ]) but I found ${bucketType}`);
         }
+        if (!Number.isSafeInteger(size) || size < 2 || size >= this.maxByteSize) throw new RangeError(`Parameter size must be in range [2, ${this.maxByteSize}] but size is ${size}`);
 
-        let headerAddress = 0 >>> 0;
-        if (this.echoPointer > this.controlPointer) {
-            this.echoPointer -= 4;
-            headerAddress = this.controlAdapter.getUint32(this.echoPointer, IS_LITTLE_ENDIAN);
-        } else {
-            if (this.controlPointer + HEADER_SIZE > this.controlAdapter.byteLength) this.headerGrow();
-            headerAddress = this.controlPointer;
-            this.controlPointer += HEADER_SIZE;
-            this.echoPointer += HEADER_SIZE;
-        }
+        const newHandler = this.holes.length > 0 ? this.holes.pop() : ++this.lastHandler;
+        const newPack = this.bus[newHandler] = Object.create(null);
 
-        this.controlAdapter.setUint32(headerAddress + ADDRESS_OFFSET, dataAddress, IS_LITTLE_ENDIAN);
-        this.controlAdapter.setUint32(headerAddress + OCCUPIED_OFFSET, 0, IS_LITTLE_ENDIAN);
-        this.controlAdapter.setUint8(headerAddress + CAPACITY_OFFSET, capacity);
-        this.controlAdapter.setUint8(headerAddress + COOKIE_OFFSET, this.bakeCookie(headerAddress, ++this.generation));
-        this.controlBus[headerAddress + FLAGS_OFFSET] = 0;
+        newPack.bucketType = bucketType;
+        newPack.dataBuffer = new ArrayBuffer(size);
+        newPack.dataBus = new globalThis[`${BUCKET_MAPPING[newPack.bucketType].type}Array`](newPack.dataBuffer);
+        newPack.occupied = 0;
+        newPack.borrowed = 0;
 
-        return (this.generation & CLAMP_11BITS) * ROTATE_32BITS + headerAddress;
+        return newHandler;
     }
 
     /**
-     * Expande a capacidade de um bloco para a próxima potência de dois.
-     *
-     * Quando o bloco está localizado no topo atual do `dataBus`, a expansão
-     * ocorre in-place: somente sua capacidade e o `dataPointer` são
-     * atualizados.
-     *
-     * Caso exista outra região após o bloco, uma nova região com o dobro da
-     * capacidade é obtida do espaço reciclável ou alocada no topo do `dataBus`.
-     * Os elementos atualmente ocupados são então copiados para a nova região,
-     * e a região anterior é devolvida à lista de reciclagem.
-     *
-     * O handler permanece válido, pois seu header é preservado e apenas o
-     * endereço e a capacidade registrados nele são atualizados.
+     * Expande a capacidade de um bloco.
      *
      * @param {number} handler - Handler do bloco a ser expandido.
+     * @param {number} [newSize=null] Novo tamanho do bloco.
      * @returns {void}
      * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco
      * estiver emprestado por withView(). Também ocorre se a expansão exigir
@@ -274,53 +180,29 @@ export default class Balloc {
      * @throws {AggregateError} Se a capacidade já tiver atingido o limite
      * máximo suportado.
      */
-    realloc(handler) {
+    realloc(handler, newSize = null) {
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
 
-        const generation = (handler / ROTATE_32BITS) & CLAMP_11BITS;
-        const headerAddress = handler >>> 0;
-        const dataAddress = this.controlAdapter.getUint32(headerAddress + ADDRESS_OFFSET, IS_LITTLE_ENDIAN);
-        const occupied = this.controlAdapter.getUint32(headerAddress + OCCUPIED_OFFSET, IS_LITTLE_ENDIAN);
-        const capacity = this.controlAdapter.getUint8(headerAddress + CAPACITY_OFFSET);
-        const cookie = this.controlAdapter.getUint8(headerAddress + COOKIE_OFFSET);
-        const borrowed = this.controlAdapter.getUint8(headerAddress + FLAGS_OFFSET) & VIEW_LOCK;
+        const pack = this.bus[handler];
+        if (pack.borrowed) throw new Error("Block is borrowed");
 
-        if (cookie !== this.bakeCookie(headerAddress, generation)) {
-            throw new Error("Invalid or corrupted handle");
+        const oldCapacity = pack.dataBus.length;
+        const newCapacity = Math.min(newSize ?? oldCapacity * 2, this.maxByteSize);
+
+        if (!Number.isSafeInteger(newCapacity) || newCapacity <= oldCapacity) {
+            throw new RangeError("Invalid reallocation size");
         }
 
-        if (borrowed) {
-            throw new Error("Block is borrowed");
-        }
+        const newBuffer = new ArrayBuffer(newCapacity * pack.dataBus.BYTES_PER_ELEMENT);
+        const newDataBus = new globalThis[`${pack.bucketType}Array`](newBuffer);
 
-        if (capacity >= 31) throw new AggregateError([new Error("Can´t reallocate handler."), new RangeError("Capacity has reached its limit.")], "Internal Error.");
+        newDataBus.set(pack.dataBus.subarray(0, pack.occupied));
 
-        const newCapacity = capacity + 1;
-        const newBlockSize = (1 << newCapacity >>> 0) * this.wordSize;
-        const oldBlockSize = (1 << capacity >>> 0) * this.wordSize;
-
-        if (dataAddress + oldBlockSize === this.dataPointer) {
-            while (dataAddress + newBlockSize > this.size) this.grow();
-
-            this.controlAdapter.setUint8(headerAddress + CAPACITY_OFFSET, newCapacity);
-            this.dataPointer = dataAddress + newBlockSize;
-            return;
-        }
-
-        let newAddress = this.recyclePop(newBlockSize);
-
-        if (newAddress === UNKNOWN) {
-            while (this.dataPointer + newBlockSize > this.size) this.grow();
-
-            newAddress = this.dataPointer;
-            this.dataPointer += newBlockSize;
-        }
-
-        this.dataBus.copyWithin(newAddress, dataAddress, dataAddress + occupied * this.wordSize);
-
-        this.controlAdapter.setUint32(headerAddress + ADDRESS_OFFSET, newAddress, IS_LITTLE_ENDIAN);
-        this.controlAdapter.setUint8(headerAddress + CAPACITY_OFFSET, newCapacity);
-
-        this.recyclePush(oldBlockSize, dataAddress);
+        pack.dataBuffer = newBuffer;
+        pack.dataBus = newDataBus;
+        pack.dataAdapter = new DataView(newBuffer);
+        pack.writer = pack.dataAdapter[`set${pack.bucketType}`].bind(pack.dataAdapter);
+        pack.reader = pack.dataAdapter[`get${pack.bucketType}`].bind(pack.dataAdapter);
     }
 
     /**
@@ -337,66 +219,43 @@ export default class Balloc {
      * emprestado por withView().
      */
     shrink(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        if (meta.borrowed) throw new Error("Block is borrowed");
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
 
-        const newCapacity = Math.max(1, 32 - Math.clz32(Math.max(2, meta.occupied) - 1));
-        if (newCapacity >= meta.capacityExponent) return;
+        const pack = this.bus[handler];
+        if (pack.borrowed) throw new Error("Block is borrowed");
 
-        const oldBlockSize = meta.byteCapacity;
-        const newBlockSize = (2 ** newCapacity) * this.wordSize;
-        const oldEnd = meta.dataAddress + oldBlockSize;
+        const oldCapacity = pack.dataBus.length;
+        const newCapacity = Math.max(2, 32 - Math.clz32(Math.max(2, pack.occupied) - 1));
 
-        this.controlAdapter.setUint8(meta.headerAddress + CAPACITY_OFFSET, newCapacity);
-
-        if (oldEnd === this.dataPointer) {
-            this.dataPointer = meta.dataAddress + newBlockSize;
-            return;
+        if (!Number.isSafeInteger(newCapacity) || newCapacity >= oldCapacity) {
+            throw new RangeError("Invalid reallocation size");
         }
 
-        let address = meta.dataAddress + newBlockSize;
-        for (let exponent = newCapacity; exponent < meta.capacityExponent; exponent++) {
-            const segmentSize = (2 ** exponent) * this.wordSize;
-            this.recyclePush(segmentSize, address);
-            address += segmentSize;
-        }
+        const newBuffer = new ArrayBuffer(newCapacity * pack.dataBus.BYTES_PER_ELEMENT);
+        const newDataBus = new globalThis[`${pack.bucketType}Array`](newBuffer);
+
+        newDataBus.set(pack.dataBus.subarray(0, pack.occupied));
+
+        pack.dataBuffer = newBuffer;
+        pack.dataBus = newDataBus;
+        pack.dataAdapter = new DataView(newBuffer);
+        pack.writer = pack.dataAdapter[`set${pack.bucketType}`].bind(pack.dataAdapter);
+        pack.reader = pack.dataAdapter[`get${pack.bucketType}`].bind(pack.dataAdapter);
     }
 
     free(handler) {
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
 
-        const generation = (handler / ROTATE_32BITS) & CLAMP_11BITS;
-        const headerAddress = handler >>> 0;
-        const dataAddress = this.controlAdapter.getUint32(headerAddress + ADDRESS_OFFSET, IS_LITTLE_ENDIAN);
-        const capacity = this.controlAdapter.getUint8(headerAddress + CAPACITY_OFFSET);
-        const cookie = this.controlAdapter.getUint8(headerAddress + COOKIE_OFFSET);
-        const borrowed = this.controlAdapter.getUint8(headerAddress + FLAGS_OFFSET) & VIEW_LOCK;
+        const pack = this.bus[handler];
+        if (pack.borrowed) throw new Error("Block is borrowed");
 
-        if (cookie !== this.bakeCookie(headerAddress, generation)) {
-            throw new Error("Invalid or corrupted handle");
-        }
-
-        if (borrowed) {
-            throw new Error("Block is borrowed");
-        }
-
-        const blockSize = (1 << capacity >>> 0) * this.wordSize;
-        this.controlAdapter.setUint8(headerAddress + COOKIE_OFFSET, 0);
-
-        if (this.echoPointer + 4 <= this.controlBus.byteLength) {
-            this.controlAdapter.setUint32(this.echoPointer, headerAddress, IS_LITTLE_ENDIAN);
-            this.echoPointer += 4;
-        }
-
-        if (dataAddress + blockSize === this.dataPointer) {
-            this.dataPointer = dataAddress;
-        } else {
-            this.recyclePush(blockSize, dataAddress);
-        }
+        delete this.bus[handler];
+        this.holes.push(handler);
     }
     // ========== RECICLAGEM ==========
 
     /**
-     * [USO INTERNO]
+     * [OBSOLETO]
      * Insere uma região livre na lista de reciclagem.
      *
      * A lista é organizada por capacidade em bytes. Para cada capacidade, o
@@ -413,27 +272,13 @@ export default class Balloc {
      * @param {number} address - Endereço inicial da região no `dataBus`.
      * @returns {void}
      * @private
+     * @deprecated
      */
     recyclePush(capacity, address) {
-        if (this.recycle.has(capacity)) {
-            let page = this.recycle.get(capacity);
-            const count = page[0];
-
-            if (count === page.length - 1) {
-                const newBuffer = page.buffer.transfer(page.buffer.byteLength * 2);
-                page = new Uint32Array(newBuffer);
-                this.recycle.set(capacity, page);
-            }
-
-            page[count + 1] = address;
-            page[0] = count + 1;
-        } else {
-            this.recycle.set(capacity, new Uint32Array([1, address]));
-        }
     }
 
     /**
-     * [USO INTERNO]
+     * [OBSOLETO]
      * Remove uma região livre da lista de reciclagem.
      *
      * A busca é feita pela capacidade exata solicitada. Quando existe uma
@@ -444,24 +289,16 @@ export default class Balloc {
      * @returns {number} Endereço inicial de uma região reciclável ou `UNKNOWN`
      * quando não existe uma região com a capacidade solicitada.
      * @private
+     * @deprecated
      */
     recyclePop(capacity) {
-        if (!this.recycle.has(capacity)) return UNKNOWN;
-
-        const page = this.recycle.get(capacity);
-        const count = page[0];
-
-        if (count === 0) return UNKNOWN;
-
-        const address = page[count];
-        page[0] = count - 1;
-
-        return address;
     }
 
     // ========== COLETA DE LIXO ==========
 
     /**
+     * [OBSOLETO]
+     * 
      * Compacta o `dataBus` por meio do algoritmo ReBump.
      *
      * Percorre sequencialmente os headers registrados no `controlBus` e copia
@@ -485,36 +322,15 @@ export default class Balloc {
      *
      * @returns {void}
      * @throws {Error} Se houver algum bloco emprestado por withView().
+     * @deprecated
      */
     gc() {
-        this.assertNoActiveViews();
-
-        const newDataBus = new Uint8Array(this.dataBus.buffer.byteLength);
-        this.recycle.clear();
-        this.dataPointer = 0 >>> 0;
-
-        for (let i = 0; i < this.controlPointer; i += HEADER_SIZE) {
-            if (this.controlBus[i + COOKIE_OFFSET] === 0) continue;
-
-            const start = this.controlAdapter.getUint32(i + ADDRESS_OFFSET, IS_LITTLE_ENDIAN);
-            const size = (1 << this.controlBus[i + CAPACITY_OFFSET] >>> 0) * this.wordSize;
-            const end = start + size;
-
-            newDataBus.set(this.dataBus.subarray(start, end), this.dataPointer);
-            this.controlAdapter.setUint32(i + ADDRESS_OFFSET, this.dataPointer, IS_LITTLE_ENDIAN);
-            this.dataPointer += size;
-        }
-
-        this.dataBus = newDataBus;
-        this.dataAdapter = new DataView(this.dataBus.buffer);
-        this.auxiliary = new globalThis[`${this.bucketType}Array`](this.dataBus.buffer);
-        this.writer = this.dataAdapter[`set${this.bucketType}`].bind(this.dataAdapter);
-        this.reader = this.dataAdapter[`get${this.bucketType}`].bind(this.dataAdapter);
     }
 
     // ========== ESCALONAGEM ==========
 
     /**
+     * [OBSOLETO]
      * [!!! USO INTERNO, NÃO USE NO SEU CÓDIGO !!!]
      * Expande o `dataBus` para o dobro de sua capacidade atual.
      *
@@ -527,24 +343,13 @@ export default class Balloc {
      * @throws {RangeError} Se a capacidade do `dataBus` já tiver excedido o
      * limite máximo suportado.
      * @private
+     * @deprecated
      */
     grow() {
-        this.assertNoActiveViews();
-
-        if (this.size > 0x80000000) throw new RangeError("Data bus capacity exceeded");
-
-        const newSize = (this.size * 2) >>> 0;
-        const newBuffer = this.dataBus.buffer.transfer(newSize);
-
-        this.size = newSize;
-        this.dataBus = new Uint8Array(newBuffer);
-        this.dataAdapter = new DataView(newBuffer);
-        this.writer = this.dataAdapter[`set${this.bucketType}`].bind(this.dataAdapter);
-        this.reader = this.dataAdapter[`get${this.bucketType}`].bind(this.dataAdapter);
-        this.auxiliary = new this.bucketArray(newBuffer);
     }
 
     /**
+     * [OBSOLETO]
      * [!!! USO INTERNO, NÃO USE NO SEU CÓDIGO !!!]
      * Expande o `controlBus` para o dobro de sua capacidade atual.
      *
@@ -556,14 +361,9 @@ export default class Balloc {
      * @throws {RangeError} Se a capacidade atual do `controlBus` já tiver
      * excedido o limite máximo suportado.
      * @private
+     * @deprecated
      */
     headerGrow() {
-        if (this.controlBus.byteLength > 0x80000000) throw new RangeError("Control bus capacity exceeded");
-        const newSize = (this.controlBus.byteLength * 2) >>> 0;
-        const newBuffer = this.controlBus.buffer.transfer(newSize);
-
-        this.controlBus = new Uint8Array(newBuffer);
-        this.controlAdapter = new DataView(newBuffer);
     }
 
     // ========== OPERAÇÕES DE STACK ==========
@@ -583,14 +383,18 @@ export default class Balloc {
      * 
      */
     push(handler, value) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        if (meta.borrowed) throw new Error("Block is borrowed");
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        if ((meta.occupied + 1) * this.wordSize > meta.byteCapacity) return false;
+        const pack = this.bus[handler];
 
-        this.writer(meta.dataAddress + meta.occupied * this.wordSize, value, IS_LITTLE_ENDIAN);
-        this.controlAdapter.setUint32(meta.headerAddress + OCCUPIED_OFFSET, meta.occupied + 1, IS_LITTLE_ENDIAN);
+        if (pack.borrowed) {
+            throw new Error("Block is borrowed");
+        }
 
+        if (pack.occupied >= pack.dataBus.length) return false;
+        pack.dataBus[pack.occupied++] = value;
         return true;
     }
 
@@ -607,13 +411,17 @@ export default class Balloc {
      * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco estiver emprestado por withView().
      */
     pop(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        if (meta.borrowed) throw new Error("Block is borrowed");
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        if (meta.occupied === 0) return undefined;
+        const pack = this.bus[handler];
 
-        this.controlAdapter.setUint32(meta.headerAddress + OCCUPIED_OFFSET, meta.occupied - 1, IS_LITTLE_ENDIAN);
-        return this.reader(meta.dataAddress + (meta.occupied - 1) * this.wordSize, IS_LITTLE_ENDIAN);
+        if (pack.borrowed) {
+            throw new Error("Block is borrowed");
+        }
+
+        return pack.dataBus[pack.occupied--];
     }
 
     /**
@@ -625,11 +433,17 @@ export default class Balloc {
      * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     peek(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        if (meta.occupied === 0) return undefined;
+        const pack = this.bus[handler];
 
-        return this.reader(meta.dataAddress + (meta.occupied - 1) * this.wordSize, IS_LITTLE_ENDIAN);
+        if (pack.borrowed) {
+            throw new Error("Block is borrowed");
+        }
+
+        return pack.dataBus[pack.occupied - 1];
     }
 
     // ========== OPERAÇÕES DE QUEUE ==========
@@ -651,16 +465,17 @@ export default class Balloc {
      * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco estiver emprestado por withView().
      */
     nudge(handler, value) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        if (meta.borrowed) throw new Error("Block is borrowed");
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        if ((meta.occupied + 1) * this.wordSize > meta.byteCapacity) return false;
+        const pack = this.bus[handler];
 
-        this.dataBus.copyWithin(meta.dataAddress + this.wordSize, meta.dataAddress, meta.dataAddress + meta.occupied * this.wordSize);
-        this.writer(meta.dataAddress, value, IS_LITTLE_ENDIAN);
-        this.controlAdapter.setUint32(meta.headerAddress + OCCUPIED_OFFSET, meta.occupied + 1, IS_LITTLE_ENDIAN);
+        if (pack.borrowed) {
+            throw new Error("Block is borrowed");
+        }
 
-        return true;
+        return pack.dataBus.copyWithin(1, 0, pack.occupied);
     }
 
     /**
@@ -677,14 +492,18 @@ export default class Balloc {
      * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco estiver emprestado por withView().
      */
     pull(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        if (meta.borrowed) throw new Error("Block is borrowed");
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        if (meta.occupied === 0) return undefined;
+        const pack = this.bus[handler];
 
-        const result = this.reader(meta.dataAddress, IS_LITTLE_ENDIAN);
-        this.dataBus.copyWithin(meta.dataAddress, meta.dataAddress + this.wordSize, meta.dataAddress + meta.occupied * this.wordSize);
-        this.controlAdapter.setUint32(meta.headerAddress + OCCUPIED_OFFSET, meta.occupied - 1, IS_LITTLE_ENDIAN);
+        if (pack.borrowed) {
+            throw new Error("Block is borrowed");
+        }
+
+        const result = pack.dataBus[0];
+        pack.dataBus.copyWithin(0, 1, pack.occupied);
 
         return result;
     }
@@ -698,11 +517,11 @@ export default class Balloc {
      * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     head(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        if (meta.occupied === 0) return undefined;
-
-        return this.reader(meta.dataAddress, IS_LITTLE_ENDIAN);
+        return this.bus[handler].dataBus[0];
     }
 
     // ========== ACESSO ALEATÓRIO ==========
@@ -721,24 +540,17 @@ export default class Balloc {
      * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     has(handler, value) {
-        const meta = this.extractMetadata(handler, this.metadata);
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        if (meta.occupied === 0) return false;
-
-        const rawAddres = meta.dataAddress >>> this.wordShift;
-
-        return this.auxiliary.subarray(rawAddres, rawAddres + meta.occupied).includes(value);
+        const pack = this.bus[handler];
+        return pack.dataBus.subarray(0, pack.occupied).includes(value);
     }
 
     /**
      * Localiza a primeira ocorrência de um elemento na sequência ocupada do bloco.
      *
-     * A busca é realizada em ordem crescente de índices, utilizando a operação
-     * `indexOf` do TypedArray subjacente. A pesquisa considera exclusivamente
-     * os elementos ocupados, ignorando a capacidade não utilizada do bloco.
-     *
-     * A posição inicial da busca pode ser especificada por `fromIndex`,
-     * seguindo as regras de indexação de TypedArray.
      *
      * @param {number} handler - Handler do bloco.
      * @param {number|bigint} searchElement - Elemento a ser localizado.
@@ -748,25 +560,18 @@ export default class Balloc {
      * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     indexOf(handler, searchElement, fromIndex = 0) {
-        const meta = this.extractMetadata(handler, this.metadata);
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        if (meta.occupied === 0) return -1;
-
-        const rawAddres = meta.dataAddress >>> this.wordShift;
-
-        return this.auxiliary.subarray(rawAddres, rawAddres + meta.occupied).indexOf(searchElement, fromIndex);
+        const pack = this.bus[handler];
+        return pack.dataBus.subarray(0, pack.occupied).indexOf(searchElement, fromIndex);
     }
 
     /**
      * Localiza a última ocorrência de um elemento na sequência ocupada do bloco.
      *
-     * A busca é realizada em ordem decrescente de índices, utilizando a operação
-     * `lastIndexOf` do TypedArray subjacente. A pesquisa considera exclusivamente
-     * os elementos ocupados, ignorando a capacidade não utilizada do bloco.
-     *
-     * A posição inicial da busca pode ser especificada por `fromIndex`,
-     * seguindo as regras de indexação de TypedArray. Por padrão, a busca começa
-     * no último elemento ocupado.
+     * Por padrão, a busca começa no último elemento ocupado.
      *
      * @param {number} handler - Handler do bloco.
      * @param {number|bigint} searchElement - Elemento a ser localizado.
@@ -776,13 +581,12 @@ export default class Balloc {
      * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     lastIndexOf(handler, searchElement, fromIndex = -1) {
-        const meta = this.extractMetadata(handler, this.metadata);
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        if (meta.occupied === 0) return -1;
-
-        const rawAddres = meta.dataAddress >>> this.wordShift;
-
-        return this.auxiliary.subarray(rawAddres, rawAddres + meta.occupied).lastIndexOf(searchElement, fromIndex);
+        const pack = this.bus[handler];
+        return pack.dataBus.subarray(0, pack.occupied).lastIndexOf(searchElement, fromIndex);
     }
 
 
@@ -799,12 +603,15 @@ export default class Balloc {
     * @throws {Error} Se o handler for inválido ou estiver corrompido.
     */
     get(handler, index) {
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        const meta = this.extractMetadata(handler, this.metadata);
+        const pack = this.bus[handler];
 
-        if (index < 0 || index >= meta.occupied) return undefined;
+        if (index < 0 || index >= pack.occupied) return undefined;
 
-        return this.reader(meta.dataAddress + index * this.wordSize, IS_LITTLE_ENDIAN);
+        return pack.dataBus[index];
     }
 
     /**
@@ -821,12 +628,19 @@ export default class Balloc {
      * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco estiver emprestado por withView().
      */
     set(handler, index, value) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        if (meta.borrowed) throw new Error("Block is borrowed");
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        if (index < 0 || index >= meta.occupied) return false;
+        const pack = this.bus[handler];
 
-        this.writer(meta.dataAddress + index * this.wordSize, value, IS_LITTLE_ENDIAN);
+        if (pack.borrowed) {
+            throw new Error("Block is borrowed");
+        }
+
+        if (index < 0 || index >= pack.occupied) return false;
+
+        pack.dataBus[index] = value;
         return true;
     }
 
@@ -846,14 +660,18 @@ export default class Balloc {
      * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco estiver emprestado por withView().
      */
     clear(handler, value = 0) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        if (meta.borrowed) throw new Error("Block is borrowed");
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        const slots = meta.byteCapacity / this.wordSize;
-        const rawAddress = meta.dataAddress >>> this.wordShift;
+        const pack = this.bus[handler];
 
-        this.auxiliary.fill(value, rawAddress, rawAddress + slots);
-        this.controlAdapter.setUint32(meta.headerAddress + OCCUPIED_OFFSET, 0, IS_LITTLE_ENDIAN);
+        if (pack.borrowed) {
+            throw new Error("Block is borrowed");
+        }
+
+        pack.dataBus.fill(value);
+        pack.occupied = 0;
     }
 
 
@@ -879,25 +697,18 @@ export default class Balloc {
      * capacidade, ou se `start > end`.
      */
     fill(handler, value, start = 0, end = null) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        if (meta.borrowed) throw new Error("Block is borrowed");
-
-        const slots = meta.byteCapacity / this.wordSize;
-        const lastIndex = end ?? slots;
-
-        if (start > lastIndex) {
-            throw new RangeError(`start ${start} must be less or equal than end ${lastIndex}.`);
-        }
-        if (start < 0 || start > slots) {
-            throw new RangeError(`start ${start} out of range [0, ${slots}].`);
-        }
-        if (lastIndex < 0 || lastIndex > slots) {
-            throw new RangeError(`end ${lastIndex} out of range [0, ${slots}].`);
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
         }
 
-        const rawAddress = meta.dataAddress >>> this.wordShift;
-        this.auxiliary.fill(value, rawAddress + start, rawAddress + lastIndex);
-        this.controlAdapter.setUint32(meta.headerAddress + OCCUPIED_OFFSET, lastIndex, IS_LITTLE_ENDIAN);
+        const pack = this.bus[handler];
+
+        if (pack.borrowed) {
+            throw new Error("Block is borrowed");
+        }
+
+        pack.dataBus.fill(value, start, end);
+        pack.occupied = pack.dataBus.length;
     }
 
     /**
@@ -913,14 +724,18 @@ export default class Balloc {
      * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco estiver emprestado por withView().
      */
     fillAll(handler, value) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        if (meta.borrowed) throw new Error("Block is borrowed");
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        const rawAddress = meta.dataAddress >>> this.wordShift;
-        const capacityElements = meta.byteCapacity / this.wordSize;
+        const pack = this.bus[handler];
 
-        this.auxiliary.fill(value, rawAddress, rawAddress + capacityElements);
-        this.controlAdapter.setUint32(meta.headerAddress + OCCUPIED_OFFSET, capacityElements, IS_LITTLE_ENDIAN);
+        if (pack.borrowed) {
+            throw new Error("Block is borrowed");
+        }
+
+        pack.dataBus.fill(value);
+        pack.occupied = pack.dataBus.length;
     }
 
     /**
@@ -942,22 +757,22 @@ export default class Balloc {
      * @throws {TypeError} Se `data` não for uma `Array` nem uma `TypedArray`.
      */
     put(handler, data) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        if (meta.borrowed) throw new Error("Block is borrowed");
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
 
-        const rawAddress = meta.dataAddress >>> this.wordShift;
-        const length = Math.min(1 << meta.capacityExponent >>> 0, data.length);
+        const pack = this.bus[handler];
+        if (pack.borrowed) throw new Error("Block is borrowed");
 
-        if (Array.isArray(data)) {
-            this.auxiliary.set(data.slice(0, length), rawAddress);
-        } else if (isTypedArray(data)) {
-            this.auxiliary.set(data.subarray(0, length), rawAddress);
-        } else {
-            const actual = data?.constructor?.name ?? (data === null ? 'null' : typeof data);
+        if (!Array.isArray(data) && !isTypedArray(data)) {
+            const actual = data?.constructor?.name ?? (data === null ? "null" : typeof data);
             throw new TypeError(`data must be Array or TypedArray, but ${actual} was given.`);
         }
 
-        this.controlAdapter.setUint32(meta.headerAddress + OCCUPIED_OFFSET, Math.max(length, meta.occupied), IS_LITTLE_ENDIAN);
+        const length = Math.min(pack.dataBus.length, data.length);
+
+        if (Array.isArray(data)) pack.dataBus.set(data.slice(0, length), 0);
+        else pack.dataBus.set(data.subarray(0, length), 0);
+
+        pack.occupied = Math.max(length, pack.occupied);
     }
 
     /**
@@ -976,34 +791,15 @@ export default class Balloc {
     * @throws {Error} Se o handler for inválido ou estiver corrompido.
     */
     pick(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
 
-        const rawAddress = meta.dataAddress >>> this.wordShift;
-
-        if (meta.occupied === 0) {
-            return this.auxiliary.slice(rawAddress, rawAddress);
-        }
-
-        return this.auxiliary.slice(rawAddress, rawAddress + meta.occupied);
+        const pack = this.bus[handler];
+        return pack.dataBus.slice(0, pack.occupied);
     }
 
-    /**
-     * Executa um callback sobre uma view direta da região ocupada pelo bloco.
-     *
-     * A view compartilha o armazenamento interno do Balloc e não realiza cópia.
-     * O bloco fica protegido contra operações incompatíveis durante o callback.
-     *
-     * O callback deve ser síncrono. A view recebida não deve ser armazenada,
-     * retornada ou utilizada após o término do callback. Essa restrição
-     * também se aplica a subviews derivadas da view original.
-     *
-     * @param {...number|Function} args - Um ou mais handlers, seguidos pelo callback.
-     * @returns {*} Retorno produzido pelo callback.
-     * @throws {TypeError} Se não houver handler ou se o callback não for uma função.
-     * @throws {Error} Se algum handler for inválido, duplicado ou já estiver emprestado.
-     */
     withView(...args) {
         if (args.length < 2) throw new TypeError("At least one handler and one callback are required");
+
         const lastIndex = args.length - 1;
         const callback = args[lastIndex];
         if (typeof callback !== "function") throw new TypeError("callback must be a function");
@@ -1014,29 +810,25 @@ export default class Balloc {
 
         try {
             for (let i = 0; i < lastIndex; i++) {
-                const metadata = this.extractMetadata(args[i], this.metadata);
-                const headerAddr = metadata.headerAddress;
+                const handler = args[i];
 
+                if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
+                if (Object.hasOwn(lookup, handler)) throw new Error("Duplicate handler");
 
-                if (Object.hasOwn(lookup, headerAddr)) throw new Error("Duplicate handler");
-                if (metadata.borrowed) throw new Error("Block is already borrowed");
+                const pack = this.bus[handler];
+                if (pack.borrowed) throw new Error("Block is already borrowed");
 
-                this.controlBus[headerAddr + FLAGS_OFFSET] |= VIEW_LOCK;
-
-                const rawAddress = metadata.dataAddress >>> this.wordShift;
-                lookup[headerAddr] = true;
-                acquired.push(headerAddr);
-
-                views.push(this.auxiliary.subarray(rawAddress, rawAddress + metadata.occupied))
+                pack.borrowed = true;
+                lookup[handler] = true;
+                acquired.push(pack);
+                views.push(pack.dataBus.subarray(0, pack.occupied));
             }
+
             return callback(...views);
         } finally {
-            for (let i = 0; i < acquired.length; i++) {
-                this.controlBus[acquired[i] + FLAGS_OFFSET] &= ~VIEW_LOCK;
-            }
+            for (let i = 0; i < acquired.length; i++) acquired[i].borrowed = false;
         }
     }
-
     // ======== CAPACIDADE EM SLOTS ==========
 
     /**
@@ -1051,8 +843,8 @@ export default class Balloc {
      * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     byteSize(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        return meta.byteCapacity;
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
+        return this.bus[handler].dataBus.byteLength;
     }
 
     /**
@@ -1063,9 +855,8 @@ export default class Balloc {
      * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     occupied(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        return meta.occupied;
-
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
+        return this.bus[handler].occupied;
     }
 
     /**
@@ -1079,8 +870,8 @@ export default class Balloc {
      * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     length(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        return 1 << meta.capacityExponent >>> 0;
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
+        return this.bus[handler].dataBus.length;
     }
 
     /**
@@ -1095,8 +886,9 @@ export default class Balloc {
      * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     isFull(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        return (1 << meta.capacityExponent >>> 0) - meta.occupied === 0;
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
+        const pack = this.bus[handler];
+        return pack.occupied === pack.dataBus.length;
     }
 
     // ==========Operações entre blocos=============
@@ -1126,21 +918,20 @@ export default class Balloc {
     * ou o bloco de destino estiver emprestado por withView().
     */
     copy(source, destination, slots = UNKNOWN) {
-        /** @type {Metadata} */
-        const metaA = {};
-        /** @type {Metadata} */
-        const metaB = {};
+        if (!Object.hasOwn(this.bus, source)) throw new Error("Invalid or corrupted handle");
+        if (!Object.hasOwn(this.bus, destination)) throw new Error("Invalid or corrupted handle");
 
-        this.extractMetadata(source, metaA);
-        this.extractMetadata(destination, metaB);
-        if (metaB.borrowed) throw new Error("Block is borrowed");
+        const src = this.bus[source];
+        const dest = this.bus[destination];
 
-        const maxSlotsDest = Math.floor(metaB.byteCapacity / this.wordSize);
-        const slotsToCopy = Math.min(metaA.occupied, maxSlotsDest, slots);
-        const newOccupied = Math.max(metaB.occupied, slotsToCopy);
+        if (dest.borrowed) throw new Error("Block is borrowed");
 
-        this.controlAdapter.setUint32(metaB.headerAddress + OCCUPIED_OFFSET, newOccupied, IS_LITTLE_ENDIAN);
-        return this.dataBus.copyWithin(metaB.dataAddress, metaA.dataAddress, metaA.dataAddress + slotsToCopy * this.wordSize);
+        const count = Math.max(0, Math.min(src.occupied, dest.dataBus.length, slots));
+
+        dest.dataBus.set(src.dataBus.subarray(0, count), 0);
+        dest.occupied = Math.max(dest.occupied, count);
+
+        return dest.dataBus;
     }
 
     /**
@@ -1167,10 +958,13 @@ export default class Balloc {
      * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco estiver emprestado por withView().
      */
     copyWithin(handler, target, start, length) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        if (meta.borrowed) throw new Error("Block is borrowed");
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
 
-        const slots = Math.floor(meta.byteCapacity / this.wordSize);
+        const pack = this.bus[handler];
+        if (pack.borrowed) throw new Error("Block is borrowed");
+
+        const slots = pack.dataBus.length;
+
         target = Math.trunc(target);
         start = Math.trunc(start);
         length = Math.trunc(length);
@@ -1181,19 +975,14 @@ export default class Balloc {
         target = Math.max(0, Math.min(target, slots));
         start = Math.max(0, Math.min(start, slots));
 
-        const maxRead = Math.max(0, meta.occupied - start);
-        const maxWrite = slots - target;
-        length = Math.max(0, Math.min(length, maxRead, maxWrite));
+        length = Math.max(0, Math.min(length, pack.occupied - start, slots - target));
 
-        if (length === 0) return this.dataBus;
+        if (length === 0) return pack.dataBus;
 
-        const targetAddress = meta.dataAddress + target * this.wordSize;
-        const sourceAddress = meta.dataAddress + start * this.wordSize;
-        const newOccupied = Math.max(meta.occupied, target + length);
+        pack.dataBus.copyWithin(target, start, start + length);
+        pack.occupied = Math.max(pack.occupied, target + length);
 
-        this.controlAdapter.setUint32(meta.headerAddress + OCCUPIED_OFFSET, newOccupied, IS_LITTLE_ENDIAN);
-
-        return this.dataBus.copyWithin(targetAddress, sourceAddress, sourceAddress + length * this.wordSize);
+        return pack.dataBus;
     }
 
     /**
@@ -1214,26 +1003,24 @@ export default class Balloc {
      * ou o bloco de destino estiver emprestado por withView().
      */
     append(target, source) {
-        const metaTarget = {};
-        const metaSource = {};
+        if (!Object.hasOwn(this.bus, target)) throw new Error("Invalid or corrupted handle");
+        if (!Object.hasOwn(this.bus, source)) throw new Error("Invalid or corrupted handle");
 
-        this.extractMetadata(target, metaTarget);
-        this.extractMetadata(source, metaSource);
-        if (metaTarget.borrowed) throw new Error("Block is borrowed");
+        const dest = this.bus[target];
+        const src = this.bus[source];
 
+        if (dest.borrowed) throw new Error("Block is borrowed");
 
-        const available = metaTarget.byteCapacity / this.wordSize - metaTarget.occupied;
-        const count = Math.min(available, metaSource.occupied);
-
+        const count = Math.min(dest.dataBus.length - dest.occupied, src.occupied);
         if (count === 0) return 0;
 
-        const targetAddress = metaTarget.dataAddress + metaTarget.occupied * this.wordSize;
-        const sourceAddress = metaSource.dataAddress;
+        if (dest === src) {
+            dest.dataBus.copyWithin(dest.occupied, 0, count);
+        } else {
+            dest.dataBus.set(src.dataBus.subarray(0, count), dest.occupied);
+        }
 
-        this.dataBus.copyWithin(targetAddress, sourceAddress, sourceAddress + count * this.wordSize);
-
-        this.controlAdapter.setUint32(metaTarget.headerAddress + OCCUPIED_OFFSET, metaTarget.occupied + count, IS_LITTLE_ENDIAN);
-
+        dest.occupied += count;
         return count;
     }
 
@@ -1252,14 +1039,14 @@ export default class Balloc {
      * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     clone(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        const cloned = this.alloc(meta.byteCapacity / this.wordSize);
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
 
-        const cloneMeta = {};
-        this.extractMetadata(cloned, cloneMeta);
+        const pack = this.bus[handler];
+        const cloned = this.alloc(pack.dataBus.length, pack.bucketType);
+        const clonePack = this.bus[cloned];
 
-        this.dataBus.copyWithin(cloneMeta.dataAddress, meta.dataAddress, meta.dataAddress + meta.byteCapacity);
-        this.controlAdapter.setUint32(cloneMeta.headerAddress + OCCUPIED_OFFSET, meta.occupied, IS_LITTLE_ENDIAN);
+        clonePack.dataBus.set(pack.dataBus);
+        clonePack.occupied = pack.occupied;
 
         return cloned;
     }
@@ -1283,26 +1070,16 @@ export default class Balloc {
      * ou qualquer um dos blocos estiver emprestado por withView().
      */
     swap(source, target) {
-        /** @type {Metadata} */
-        const metaA = {};
-        /** @type {Metadata} */
-        const metaB = {};
+        if (!Object.hasOwn(this.bus, source)) throw new Error("Invalid or corrupted handle");
+        if (!Object.hasOwn(this.bus, target)) throw new Error("Invalid or corrupted handle");
 
-        this.extractMetadata(source, metaA);
-        this.extractMetadata(target, metaB);
+        const packA = this.bus[source];
+        const packB = this.bus[target];
 
-        if (metaA.borrowed) throw new Error("Block is borrowed");
-        if (metaB.borrowed) throw new Error("Block is borrowed");
-        
+        if (packA.borrowed || packB.borrowed) throw new Error("Block is borrowed");
 
-        this.controlAdapter.setUint32(metaA.headerAddress + ADDRESS_OFFSET, metaB.dataAddress, IS_LITTLE_ENDIAN);
-        this.controlAdapter.setUint32(metaB.headerAddress + ADDRESS_OFFSET, metaA.dataAddress, IS_LITTLE_ENDIAN);
-
-        this.controlAdapter.setUint8(metaA.headerAddress + CAPACITY_OFFSET, metaB.capacityExponent);
-        this.controlAdapter.setUint8(metaB.headerAddress + CAPACITY_OFFSET, metaA.capacityExponent);
-
-        this.controlAdapter.setUint32(metaA.headerAddress + OCCUPIED_OFFSET, metaB.occupied, IS_LITTLE_ENDIAN);
-        this.controlAdapter.setUint32(metaB.headerAddress + OCCUPIED_OFFSET, metaA.occupied, IS_LITTLE_ENDIAN);
+        this.bus[source] = packB;
+        this.bus[target] = packA;
     }
 
 
@@ -1320,26 +1097,22 @@ export default class Balloc {
      * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     dump(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        const capacity = meta.capacityExponent;
-        const capacityElements = 2 ** capacity;
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
 
-        if (!Number.isInteger(capacity) || capacity < 1 || capacity > 31 || meta.occupied > capacityElements) {
+        const pack = this.bus[handler];
+        const capacity = pack.dataBus.length;
+
+        if (!Number.isInteger(capacity) || capacity < 2 || capacity > 2 ** 31 || pack.occupied < 0 || pack.occupied > capacity) {
             throw new Error("Cannot serialize a block with invalid metadata");
         }
 
-        const payload = this.pick(handler);
-
-        if (payload.length !== meta.occupied || payload.constructor !== this.bucketArray) {
-            throw new Error("Cannot serialize a block with an invalid payload");
-        }
+        const payload = pack.dataBus.slice(0, pack.occupied);
 
         return encode({
-            v: 1,
-            wordType: this.wordType,
+            v: 2,
+            bucketType: pack.bucketType,
             capacity,
-            occupied: meta.occupied,
-            le: IS_LITTLE_ENDIAN,
+            occupied: pack.occupied,
             payload
         });
     }
@@ -1367,26 +1140,18 @@ export default class Balloc {
             throw new TypeError("Invalid serialized block envelope");
         }
 
-        if (envelope.v !== 1) {
-            throw new Error(`Unsupported serialized block version: ${envelope.v}`);
+        if (envelope.v !== 2) throw new Error(`Unsupported serialized block version: ${envelope.v}`);
+
+        if (envelope.bucketType !== this.bucketType) {
+            throw new Error(`Can't load data, ${this.bucketType} expected but ${envelope.bucketType} found.`);
         }
 
-        if (envelope.wordType !== this.wordType) {
-            throw new Error(`Can't load data, ${this.wordType} expected but ${envelope.wordType} found.`);
-        }
-
-        if (!Number.isInteger(envelope.capacity) || envelope.capacity < 1 || envelope.capacity > 31) {
+        if (!Number.isSafeInteger(envelope.capacity) || envelope.capacity < 2 || envelope.capacity > 2 ** 31) {
             throw new RangeError("Invalid serialized block capacity");
         }
 
-        const capacityElements = 2 ** envelope.capacity;
-
-        if (!Number.isSafeInteger(envelope.occupied) || envelope.occupied < 0 || envelope.occupied > capacityElements) {
+        if (!Number.isSafeInteger(envelope.occupied) || envelope.occupied < 0 || envelope.occupied > envelope.capacity) {
             throw new RangeError("Invalid serialized block occupancy");
-        }
-
-        if (typeof envelope.le !== "boolean") {
-            throw new TypeError("Invalid serialized endianness flag");
         }
 
         const payload = envelope.payload;
@@ -1399,10 +1164,11 @@ export default class Balloc {
             throw new TypeError("Serialized payload has an invalid element size");
         }
 
-        const handler = this.alloc(capacityElements);
-        const meta = this.extractMetadata(handler, this.metadata);
-        this.put(handler, payload);
-        this.controlAdapter.setUint32(meta.headerAddress + OCCUPIED_OFFSET, envelope.occupied, IS_LITTLE_ENDIAN);
+        const handler = this.alloc(envelope.capacity, envelope.bucketType);
+        const pack = this.bus[handler];
+
+        pack.dataBus.set(payload);
+        pack.occupied = envelope.occupied;
 
         return handler;
     }
@@ -1446,30 +1212,23 @@ export default class Balloc {
      * @private
      */
     assertNotBorrowed(headerAddress) {
-        if (this.controlBus[headerAddress + FLAGS_OFFSET] & VIEW_LOCK) {
-            throw new Error("Block is borrowed");
-        }
     }
 
     /**
+     * [OBSOLETO]
      * Impede operações que substituem ou remanejam o dataBus
      * enquanto existir algum segmento emprestado.
      *
      * @returns {void}
      * @throws {Error} Se existir algum bloco emprestado por withView().
      * @private
+     * @deprecated
      */
     assertNoActiveViews() {
-        for (let i = 0; i < this.controlPointer; i += HEADER_SIZE) {
-            if (this.controlBus[i + COOKIE_OFFSET] === 0) continue;
-            if (this.controlBus[i + FLAGS_OFFSET] & VIEW_LOCK) {
-                throw new Error("Cannot remap memory while a block is borrowed");
-            }
-        }
     }
 
     /**
-     * [USO INTERNO]
+     * [USO INTERNO][OBSOLETO]
      * Decodifica os metadados associados a um handler.
      *
      * O handler é dividido em geração e endereço do header. O cookie armazenado
@@ -1486,29 +1245,13 @@ export default class Balloc {
      * @throws {Error} Se o cookie do header não corresponder ao handler ou
      * se o handler não identificar um header válido.
      * @private
+     * @deprecated
      */
     extractMetadata(handler, out) {
-        out.generation = (handler / ROTATE_32BITS) & CLAMP_11BITS;
-        out.headerAddress = handler >>> 0;
-
-        const cookie = this.controlAdapter.getUint8(out.headerAddress + COOKIE_OFFSET);
-
-
-        if (cookie !== this.bakeCookie(out.headerAddress, out.generation)) {
-            throw new Error("Invalid or corrupted handle");
-        }
-
-        out.dataAddress = this.controlAdapter.getUint32(out.headerAddress + ADDRESS_OFFSET, IS_LITTLE_ENDIAN);
-        out.capacityExponent = this.controlAdapter.getUint8(out.headerAddress + CAPACITY_OFFSET);
-        out.byteCapacity = (1 << out.capacityExponent >>> 0) * this.wordSize;
-        out.occupied = this.controlAdapter.getUint32(out.headerAddress + OCCUPIED_OFFSET, IS_LITTLE_ENDIAN);
-        out.borrowed = this.controlAdapter.getUint32(out.headerAddress + FLAGS_OFFSET, IS_LITTLE_ENDIAN) & VIEW_LOCK;
-
-        return out;
     }
 
     /**
-     * [USO INTERNO]
+     * [USO INTERNO][OBSOLETO]
      * Calcula o cookie de validação de um header.
      *
      * O cookie é derivado do endereço do header e dos 11 bits da geração por
@@ -1527,9 +1270,9 @@ export default class Balloc {
      * menos significativos são considerados.
      * @returns {number} Cookie de 8 bits no intervalo [1, 255].
      * @private
+     * @deprecated
      */
     bakeCookie(addr, gen) {
-        return (addr ^ (gen & 0x7FF * 0x9e3779b1)) & 0xff || 1;
     }
 
     /**
@@ -1541,16 +1284,10 @@ export default class Balloc {
      * reutilização por uma alocação futura de capacidade idêntica.
      *
      * @returns {number} Número de regiões livres mantidas em `recycle`.
+     * @deprecated
      */
     recycleCount() {
-        let count = 0;
-
-        for (const [, page] of this.recycle) {
-            count += page[0];
-        }
-
-        return count;
-    }
+     }
 
     /**
      * Retorna o total de bytes pertencentes às regiões atualmente armazenadas
@@ -1560,15 +1297,9 @@ export default class Balloc {
      * pela quantidade de regiões registradas para aquela capacidade.
      *
      * @returns {number} Número de bytes ocupados por regiões recicláveis.
+     * @deprecated
      */
     get recycleBytes() {
-        let total = 0;
-
-        for (const [capacity, page] of this.recycle) {
-            total += page[0] * capacity;
-        }
-
-        return total;
     }
 
     /**
@@ -1580,9 +1311,9 @@ export default class Balloc {
      *
      * @returns {number} Número de bytes associados às regiões não recicláveis
      * dentro da área já utilizada pelo `dataBus`.
+     * @deprecated
      */
     get allocatedBytes() {
-        return this.dataPointer - this.recycleBytes;
     }
 
     /**
@@ -1592,9 +1323,9 @@ export default class Balloc {
      * capacidade atualmente reservada para o buffer.
      *
      * @returns {number} Número de bytes disponíveis após `dataPointer`.
+     * @deprecated
      */
     get unallocatedBytes() {
-        return this.size - this.dataPointer;
     }
 
     /**
@@ -1610,10 +1341,9 @@ export default class Balloc {
      *
      * @returns {number} Razão de fragmentação no intervalo [0, 1] em condições
      * normais de operação.
+     * @deprecated
      */
     get fragmentationRatio() {
-        if (this.dataPointer === 0) return 0;
-        return this.recycleBytes / this.dataPointer;
     }
 
 }
