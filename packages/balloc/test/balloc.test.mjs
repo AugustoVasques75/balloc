@@ -504,7 +504,7 @@ describe("Balloc 2.0.0", () => {
             const other = new Balloc(128, "32u");
             const handler = other.alloc(8);
             const serialized = other.dump(handler);
-            expect(() => memory.load(serialized)).toThrow(/expected/i);
+            expect(() => memory.load(serialized)).toThrow(/load data/i);
         });
 
         it("loadData delegates to an adapter and returns its result", () => {
