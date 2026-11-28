@@ -900,8 +900,9 @@ export default class Balloc {
 
         if (dest.borrowed) throw new Error("Block is borrowed");
 
-        const count = Math.max(0, Math.min(src.occupied, dest.dataBus.length, slots));
+        if (!Number.isSafeInteger(slots) || slots < 0) throw new RangeError("Invalid copy slot count");
 
+        const count = Math.min(src.occupied, dest.dataBus.length, slots);
         dest.dataBus.set(src.dataBus.subarray(0, count), 0);
         dest.occupied = Math.max(dest.occupied, count);
 
@@ -938,6 +939,8 @@ export default class Balloc {
         if (pack.borrowed) throw new Error("Block is borrowed");
 
         const slots = pack.dataBus.length;
+
+        if (![target, start, length].every(Number.isFinite)) throw new RangeError("Invalid copyWithin range");
 
         target = Math.trunc(target);
         start = Math.trunc(start);
