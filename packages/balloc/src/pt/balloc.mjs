@@ -1113,7 +1113,7 @@ export default class Balloc {
             throw new TypeError("serialized must be an ArrayBuffer or Uint8Array");
         }
 
-        const envelope = decode(serialized);
+        const envelope = decode(serialized instanceof ArrayBuffer ? new Uint8Array(serialized) : serialized);
 
         if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) {
             throw new TypeError("Invalid serialized block envelope");
