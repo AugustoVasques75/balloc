@@ -1017,12 +1017,13 @@ export default class Balloc {
     /**
      * Cria uma cópia independente de um bloco.
      *
-     * O novo bloco possui a mesma capacidade física e a mesma ocupação do
-     * bloco original. Todos os bytes da região reservada, incluindo posições
-     * atualmente não ocupadas, são copiados.
+     * O tamanho da view original é passado a alloc() como tamanho em bytes.
+     * Para tipos com mais de um byte por elemento, a capacidade resultante
+     * pode ser menor que a original; nesse caso, set() pode lançar RangeError
+     * ao tentar copiar a view inteira. Os elementos da view são copiados,
+     * inclusive os que estão fora da região ocupada.
      *
-     * O novo bloco recebe um novo handler e permanece sujeito às regras
-     * normais de alocação e reciclagem.
+     * O novo bloco recebe um handler próprio.
      *
      * @param {number} handler - Handler do bloco a ser clonado.
      * @returns {number} Handler do novo bloco.
