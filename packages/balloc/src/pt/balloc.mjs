@@ -253,9 +253,8 @@ export default class Balloc {
         const oldCapacity = pack.dataBus.length;
         const newCapacity = 2 ** Math.ceil(Math.log2(Math.max(2, pack.occupied)));
 
-        if (!Number.isSafeInteger(newCapacity) || newCapacity >= oldCapacity) {
-            throw new RangeError("Invalid reallocation size");
-        }
+        if (newCapacity >= oldCapacity) return;
+        if (!Number.isSafeInteger(newCapacity)) throw new RangeError("Invalid reallocation size");
 
         const newBuffer = new ArrayBuffer(newCapacity * pack.dataBus.BYTES_PER_ELEMENT);
         const newDataBus = new globalThis[`${BUCKET_MAPPING[pack.bucketType].type}Array`](newBuffer);
@@ -447,17 +446,16 @@ export default class Balloc {
      * @throws {Error} Se o handler não existir ou o bloco estiver emprestado.
      */
     nudge(handler, value) {
-        if (!Object.hasOwn(this.bus, handler)) {
-            throw new Error("Invalid or corrupted handle");
-        }
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
 
         const pack = this.bus[handler];
+        if (pack.borrowed) throw new Error("Block is borrowed");
+        if (pack.occupied >= pack.dataBus.length) return false;
 
-        if (pack.borrowed) {
-            throw new Error("Block is borrowed");
-        }
-
-        return pack.dataBus.copyWithin(1, 0, pack.occupied);
+        pack.dataBus.copyWithin(1, 0, pack.occupied);
+        pack.dataBus[0] = value;
+        pack.occupied++;
+        return true;
     }
 
     /**
@@ -471,19 +469,15 @@ export default class Balloc {
      * @throws {Error} Se o handler não existir ou o bloco estiver emprestado.
      */
     pull(handler) {
-        if (!Object.hasOwn(this.bus, handler)) {
-            throw new Error("Invalid or corrupted handle");
-        }
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
 
         const pack = this.bus[handler];
-
-        if (pack.borrowed) {
-            throw new Error("Block is borrowed");
-        }
+        if (pack.borrowed) throw new Error("Block is borrowed");
+        if (pack.occupied === 0) return undefined;
 
         const result = pack.dataBus[0];
         pack.dataBus.copyWithin(0, 1, pack.occupied);
-
+        pack.occupied--;
         return result;
     }
 
@@ -672,18 +666,18 @@ export default class Balloc {
      * @throws {Error} Se o handler não existir ou o bloco estiver emprestado.
      */
     fill(handler, value, start = 0, end = undefined) {
-        if (!Object.hasOwn(this.bus, handler)) {
-            throw new Error("Invalid or corrupted handle");
-        }
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
 
         const pack = this.bus[handler];
+        if (pack.borrowed) throw new Error("Block is borrowed");
 
-        if (pack.borrowed) {
-            throw new Error("Block is borrowed");
+        const finalEnd = end === undefined ? pack.dataBus.length : end;
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(finalEnd) || start < 0 || finalEnd < start || finalEnd > pack.dataBus.length) {
+            throw new RangeError("Invalid fill range");
         }
 
-        pack.dataBus.fill(value, start, end);
-        pack.occupied = Math.max(pack.occupied, end === undefined ? pack.dataBus.length : Math.min(pack.dataBus.length, end < 0 ? pack.dataBus.length + end : end));
+        pack.dataBus.fill(value, start, finalEnd);
+        pack.occupied = Math.max(pack.occupied, finalEnd);
     }
 
     /**
