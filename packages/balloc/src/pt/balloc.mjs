@@ -263,9 +263,6 @@ export default class Balloc {
 
         pack.dataBuffer = newBuffer;
         pack.dataBus = newDataBus;
-        pack.dataAdapter = new DataView(newBuffer);
-        pack.writer = pack.dataAdapter[`set${pack.bucketType}`].bind(pack.dataAdapter);
-        pack.reader = pack.dataAdapter[`get${pack.bucketType}`].bind(pack.dataAdapter);
     }
 
 /**
