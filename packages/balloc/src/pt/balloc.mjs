@@ -118,53 +118,6 @@ const isTypedArray = (val) => ArrayBuffer.isView(val) && !(val instanceof DataVi
 export default class Balloc {
 
     /**
-     * 
-     * 
-     * @param {number} [size=16] tamanho maximo em bytes dum novo barramento, se for null o limite é 0x80000000 bytes.
-     */
-/**
-     * Cria uma instância do alocador.
-     *
-     * Inicializa o limite usado para validar solicitações de alocação,
-     * o tipo de bucket padrão opcional e as estruturas que associam
-     * handlers aos blocos. Cada bloco recebe seu próprio ArrayBuffer
-     * quando alloc() é chamado.
-     *
-     * @param {number|null} [size=0x80000000] Limite usado na validação
-     * do tamanho solicitado por alloc(). Deve ser um inteiro seguro
-     * entre 2 e 0x80000000.
-     * @param {BucketType|null} [bucketSize=null] Tipo de bucket padrão.
-     * Quando definido, prevalece sobre bucketType em alloc().
-     * @throws {RangeError} Se size ou bucketSize forem inválidos.
-     */
-    constructor(size = null, bucketSize = null) {
-        size = size ?? 0x80000000;
-        if (!Number.isSafeInteger(size) || size < 2 || size > 0x80000000) throw new RangeError(`Parameter size must be in range [2, 0x80000000] but size is ${size}`);
-
-
-        if (bucketSize !== null && !BUCKET_MAPPING[bucketSize]) {
-            throw new RangeError(`bucketSize must be in ([ 8 || 16 || 32 || 64][ u || i ]) || ([ 16 || 32 || 64][ f ]) but I found ${bucketSize}`);
-        }
-
-        this.maxByteSize = size;
-        this.bucketSize = bucketSize;
-        this.bus = Object.create(null);
-        this.holes = [];
-        this.lastHandler = 0 >>> 0;
-
-    }
-
-
-
-    // ========== ALOCAÇÃO ==========
-
-    /*
-     * @param {number} [size=16] - Tamanho em bytes que o bloco deve comportar. Deve ser um inteiro seguro no intervalo [2, this.maxByteSize].
-     * @returns {number} Handler que identifica o bloco alocado.
-     * @throws {RangeError} Se `size` estiver fora do intervalo permitido.
-     * @throws {Error} Se for necessário expandir o `dataBus` enquanto houver algum bloco emprestado por withView().
-     */
-/**
      * Aloca um bloco de memória e retorna seu handler.
      *
      * size define o tamanho do ArrayBuffer em bytes. A view tipada é
@@ -201,18 +154,6 @@ export default class Balloc {
     }
 
     /**
-     * Expande a capacidade de um bloco.
-     *
-     * @param {number} handler - Handler do bloco a ser expandido.
-     * @param {number} [newSize=null] Novo tamanho do bloco.
-     * @returns {void}
-     * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco
-     * estiver emprestado por withView(). Também ocorre se a expansão exigir
-     * remapeamento do dataBus enquanto houver outro bloco emprestado.
-     * @throws {AggregateError} Se a capacidade já tiver atingido o limite
-     * máximo suportado.
-     */
-/**
      * Substitui o armazenamento de um bloco por um buffer de maior capacidade.
      *
      * newSize é expresso em elementos. Se omitido ou null, a capacidade
@@ -253,19 +194,6 @@ export default class Balloc {
     }
 
     /**
-     * Reduz um bloco à menor capacidade em potência de dois capaz de comportar
-     * seus elementos ocupados, preservando seu endereço e handler.
-     *
-     * Se o bloco estiver no topo do dataBus, dataPointer será recuado.
-     * Caso contrário, a cauda liberada será dividida em regiões de potências
-     * de dois, e cada região será devolvida à lista de reciclagem.
-     *
-     * @param {number} handler - Handler do bloco a ser reduzido.
-     * @returns {void}
-     * @throws {Error} Se o handler for inválido, estiver corrompido ou estiver
-     * emprestado por withView().
-     */
-/**
      * Reduz a capacidade do bloco para uma quantidade calculada a partir
      * de sua ocupação.
      *
@@ -326,26 +254,6 @@ export default class Balloc {
     // ========== RECICLAGEM ==========
 
     /**
-     * [OBSOLETO]
-     * Insere uma região livre na lista de reciclagem.
-     *
-     * A lista é organizada por capacidade em bytes. Para cada capacidade, o
-     * valor armazenado é um `Uint32Array` cuja posição zero contém a quantidade
-     * de endereços registrados e as posições seguintes contêm os endereços das
-     * regiões livres:
-     *
-     *     [count, address1, address2, ...]
-     *
-     * Quando a página fica cheia, seu buffer é expandido para o dobro da
-     * capacidade atual.
-     *
-     * @param {number} capacity - Capacidade da região livre, em bytes.
-     * @param {number} address - Endereço inicial da região no `dataBus`.
-     * @returns {void}
-     * @private
-     * @deprecated
-     */
-/**
      * Método obsoleto sem implementação.
      *
      * Permanece na classe por compatibilidade com a API anterior. Não registra
@@ -360,20 +268,6 @@ export default class Balloc {
     }
 
     /**
-     * [OBSOLETO]
-     * Remove uma região livre da lista de reciclagem.
-     *
-     * A busca é feita pela capacidade exata solicitada. Quando existe uma
-     * página correspondente, o último endereço registrado é removido da
-     * página e retornado, implementando a reciclagem como uma pilha LIFO.
-     *
-     * @param {number} capacity - Capacidade desejada, em bytes.
-     * @returns {number} Endereço inicial de uma região reciclável ou `UNKNOWN`
-     * quando não existe uma região com a capacidade solicitada.
-     * @private
-     * @deprecated
-     */
-/**
      * Método obsoleto sem implementação.
      *
      * Não consulta nem remove regiões de uma lista de reciclagem.
@@ -388,34 +282,6 @@ export default class Balloc {
     // ========== COLETA DE LIXO ==========
 
     /**
-     * [OBSOLETO]
-     * 
-     * Compacta o `dataBus` por meio do algoritmo ReBump.
-     *
-     * Percorre sequencialmente os headers registrados no `controlBus` e copia
-     * as regiões ainda válidas para um novo `dataBus`, eliminando os espaços
-     * livres existentes entre elas. O endereço de cada bloco sobrevivente é
-     * atualizado no respectivo header.
-     *
-     * A ordem dos blocos no `controlBus` é preservada. Os dados internos de
-     * cada bloco também são preservados integralmente, incluindo sua capacidade
-     * reservada e sua ocupação atual.
-     *
-     * Ao final da compactação:
-     * - todas as regiões recicláveis são eliminadas;
-     * - `dataPointer` passa a apontar para o primeiro byte após o último bloco
-     *   vivo;
-     * - o `dataBus` passa a representar um heap contíguo para os blocos ativos.
-     *
-     * A complexidade de controle é O(n), onde `n` é o número de headers
-     * percorridos. O custo efetivo de movimentação de memória também depende
-     * do volume de bytes pertencente aos blocos vivos.
-     *
-     * @returns {void}
-     * @throws {Error} Se houver algum bloco emprestado por withView().
-     * @deprecated
-     */
-/**
      * Método obsoleto sem implementação.
      *
      * Não compacta memória nem altera os blocos alocados nesta versão.
@@ -429,22 +295,6 @@ export default class Balloc {
     // ========== ESCALONAGEM ==========
 
     /**
-     * [OBSOLETO]
-     * [!!! USO INTERNO, NÃO USE NO SEU CÓDIGO !!!]
-     * Expande o `dataBus` para o dobro de sua capacidade atual.
-     *
-     * O buffer subjacente é transferido para um `ArrayBuffer` maior, preservando
-     * os dados existentes. Todas as views associadas ao buffer são recriadas
-     * para referenciar o novo armazenamento.
-     *
-     * @returns {void}
-     * @throws {Error} Se houver algum bloco emprestado por withView().
-     * @throws {RangeError} Se a capacidade do `dataBus` já tiver excedido o
-     * limite máximo suportado.
-     * @private
-     * @deprecated
-     */
-/**
      * Método interno obsoleto sem implementação.
      *
      * Não expande buffers nem modifica o armazenamento dos blocos.
@@ -457,21 +307,6 @@ export default class Balloc {
     }
 
     /**
-     * [OBSOLETO]
-     * [!!! USO INTERNO, NÃO USE NO SEU CÓDIGO !!!]
-     * Expande o `controlBus` para o dobro de sua capacidade atual.
-     *
-     * O buffer subjacente é transferido para um `ArrayBuffer` maior, preservando
-     * os headers existentes. O `controlAdapter` é recriado para referenciar
-     * o novo armazenamento.
-     *
-     * @returns {void}
-     * @throws {RangeError} Se a capacidade atual do `controlBus` já tiver
-     * excedido o limite máximo suportado.
-     * @private
-     * @deprecated
-     */
-/**
      * Método interno obsoleto sem implementação.
      *
      * Não expande estruturas de metadados nesta versão.
@@ -516,18 +351,6 @@ export default class Balloc {
     }
 
     /**
-     * Remove o último elemento ocupado do bloco e o retorna.
-     *
-     * A ocupação é decrementada antes da leitura do elemento removido. Os
-     * bytes correspondentes não são limpos e permanecem na região alocada,
-     * mas deixam de fazer parte da sequência ocupada.
-     *
-     * @param {number} handler - Handler do bloco.
-     * @returns {number|undefined} Valor removido ou `undefined` se o bloco
-     * estiver vazio.
-     * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco estiver emprestado por withView().
-     */
-/**
      * Lê o elemento no índice atual de ocupação e decrementa a ocupação.
      *
      * A implementação acessa dataBus[occupied] antes de reduzir occupied;
@@ -579,22 +402,6 @@ export default class Balloc {
     // ========== OPERAÇÕES DE QUEUE ==========
 
     /**
-     * Insere um elemento no início da sequência ocupada.
-     *
-     * Os elementos atualmente ocupados são deslocados uma posição para a
-     * frente e `value` é gravado na primeira posição. A operação exige uma
-     * posição livre na capacidade do bloco.
-     *
-     * O custo da operação é proporcional ao número de elementos ocupados,
-     * pois os dados precisam ser deslocados.
-     *
-     * @param {number} handler - Handler do bloco.
-     * @param {number} value - Valor a ser inserido.
-     * @returns {boolean} `true` se o valor foi inserido; `false` se o bloco
-     * estiver cheio.
-     * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco estiver emprestado por withView().
-     */
-/**
      * Desloca os elementos ocupados uma posição em direção ao fim do bloco.
      *
      * Executa copyWithin(1, 0, occupied) sobre a view tipada. O argumento
@@ -621,19 +428,6 @@ export default class Balloc {
     }
 
     /**
-     * Remove o primeiro elemento ocupado do bloco e o retorna.
-     *
-     * Os elementos restantes são deslocados uma posição em direção ao início
-     * da região ocupada. A capacidade física do bloco permanece inalterada.
-     *
-     * O custo da operação é proporcional ao número de elementos deslocados.
-     *
-     * @param {number} handler - Handler do bloco.
-     * @returns {number|undefined} Primeiro valor removido ou `undefined` se o
-     * bloco estiver vazio.
-     * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco estiver emprestado por withView().
-     */
-/**
      * Retorna o valor do primeiro slot e desloca os elementos ocupados
      * restantes uma posição em direção ao início do bloco.
      *
@@ -661,14 +455,6 @@ export default class Balloc {
     }
 
     /**
-     * Retorna o primeiro elemento ocupado sem removê-lo.
-     *
-     * @param {number} handler - Handler do bloco.
-     * @returns {number|undefined} Primeiro valor ocupado ou `undefined` se o
-     * bloco estiver vazio.
-     * @throws {Error} Se o handler for inválido ou estiver corrompido.
-     */
-/**
      * Retorna o valor armazenado no primeiro slot do bloco.
      *
      * A leitura não altera a ocupação. O método não verifica a flag borrowed.
@@ -837,27 +623,6 @@ export default class Balloc {
 
 
     /**
-     * Preenche um intervalo de slots do bloco com um valor.
-     *
-     * O intervalo utiliza índices baseados em zero e segue a convenção
-     * `[start, end)`, portanto `start` é inclusivo e `end` é exclusivo.
-     * Quando `end` não é informado, o preenchimento se estende até o fim da
-     * capacidade física do bloco.
-     *
-     * A ocupação do bloco passa a ser `end`, inclusive quando o intervalo
-     * preenchido se estende além da ocupação anterior.
-     *
-     * @param {number} handler - Handler do bloco.
-     * @param {number} value - Valor utilizado no preenchimento.
-     * @param {number} [start=0] - Índice inicial, inclusivo.
-     * @param {number|null} [end=null] - Índice final, exclusivo. Quando
-     * omitido ou `null`, utiliza a capacidade total do bloco.
-     * @returns {void}
-     * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco estiver emprestado por withView().
-     * @throws {RangeError} Se `start` ou `end` estiver fora dos limites da
-     * capacidade, ou se `start > end`.
-     */
-/**
      * Preenche a view tipada usando os limites fornecidos.
      *
      * A operação segue a semântica de TypedArray.prototype.fill() para
@@ -1088,30 +853,6 @@ export default class Balloc {
     // ==========Operações entre blocos=============
 
     /**
-    * Copia elementos ocupados de um bloco para outro.
-    *
-    * A cópia começa no primeiro elemento de `source` e no primeiro slot de
-    * `destination`. A quantidade efetivamente copiada é limitada pelo número de
-    * elementos ocupados na origem, pela capacidade física do destino e pelo
-    * limite especificado em `slots`.
-    *
-    * A ocupação do destino é elevada, quando necessário, para abranger os
-    * elementos copiados. A capacidade do destino não é alterada.
-    *
-    * A operação utiliza `Uint8Array.prototype.copyWithin()` sobre o `dataBus`,
-    * portanto o retorno é o próprio `Uint8Array` que representa o barramento
-    * de dados.
-    *
-    * @param {number} source - Handler do bloco de origem.
-    * @param {number} destination - Handler do bloco de destino.
-    * @param {number} [slots=UNKNOWN] - Número máximo de elementos a copiar.
-    * `UNKNOWN` representa o valor sentinela utilizado para não impor um
-    * limite adicional.
-    * @returns {Uint8Array} O `dataBus` após a operação.
-    * @throws {Error} Se os handlers forem inválidos, estiverem corrompidos
-    * ou o bloco de destino estiver emprestado por withView().
-    */
-/**
      * Copia elementos ocupados de um bloco para o início de outro.
      *
      * A quantidade copiada é o mínimo entre a ocupação da origem, a capacidade
@@ -1261,24 +1002,6 @@ export default class Balloc {
     }
 
     /**
-     * Troca as regiões de dados associadas a dois blocos.
-     *
-     * A operação troca entre os headers os endereços das regiões, suas
-     * capacidades e suas ocupações. Os handlers permanecem inalterados:
-     * depois da operação, cada handler continua identificando seu próprio
-     * header, mas esse header passa a descrever a região que anteriormente
-     * pertencia ao outro bloco.
-     *
-     * Nenhum dado é copiado no `dataBus`; somente os metadados dos dois
-     * headers são modificados.
-     *
-     * @param {number} source - Handler do primeiro bloco.
-     * @param {number} target - Handler do segundo bloco.
-     * @returns {void}
-     * @throws {Error} Se os handlers forem inválidos, estiverem corrompidos
-     * ou qualquer um dos blocos estiver emprestado por withView().
-     */
-/**
      * Troca os objetos de bloco associados a dois handlers.
      *
      * A operação troca as referências armazenadas em bus; não copia dados
@@ -1308,17 +1031,6 @@ export default class Balloc {
     // ============= SERIALIZAÇÃO ==============
 
     /**
-     * Serializa o conteúdo e os metadados de um bloco de memória.
-     *
-     * O método extrai os dados ocupados do bloco por meio de `pick()`,
-     * agrupa-os junto com informações de capacidade e tipo de palavra
-     * em um envelope de dados e os codifica utilizando o formato CBOR.
-     *
-     * @param {number} handler - Handler do bloco a ser serializado.
-     * @returns {Uint8Array} Um buffer contendo os dados serializados do bloco.
-     * @throws {Error} Se o handler for inválido ou estiver corrompido.
-     */
-/**
      * Serializa um bloco em um envelope CBOR versão 2.
      *
      * O envelope contém o tipo de bucket, a capacidade em elementos,
@@ -1352,18 +1064,6 @@ export default class Balloc {
     }
 
     /**
-     * Restaura um bloco de memória a partir de dados serializados.
-     *
-     * Decodifica o envelope CBOR, valida se o tipo de palavra do dado
-     * serializado é compatível com a instância atual do alocador e aloca
-     * um novo bloco com a capacidade necessária para acomodar o conteúdo.
-     * Em seguida, os dados e a ocupação original são restaurados no novo bloco.
-     *
-     * @param {Uint8Array|ArrayBuffer} serialized - Buffer contendo os dados serializados.
-     * @returns {number} Handler do novo bloco recriado.
-     * @throws {Error} Se o tipo de palavra do dado decodificado divergir do configurado no alocador.
-     */
-/**
      * Decodifica um envelope CBOR e recria o bloco serializado.
      *
      * Aceita somente ArrayBuffer ou Uint8Array. Valida a estrutura do envelope,
@@ -1426,23 +1126,6 @@ export default class Balloc {
     // ========== INTEGRAÇÃO E INGESTÃO DE DADOS ========== 
 
     /**
-     * Carrega dados por meio de um adaptador especializado.
-     *
-     * O adaptador recebe esta instância e utiliza sua API pública para alocar
-     * e preencher os blocos necessários. A organização e a interpretação dos
-     * dados são responsabilidade exclusiva do adaptador; o Balloc apenas
-     * delega a operação e retorna o handler produzido.
-     *
-     * A operação é síncrona. O adaptador deve concluir a ingestão antes de
-     * retornar e é responsável por reverter suas próprias alocações caso
-     * ocorra uma falha durante o carregamento.
-     *
-     * @param {FormatAdapter} adapter - Adaptador que implementa load(allocator).
-     * @returns {number} Handler retornado pelo adaptador.
-     * @throws {TypeError} Se o adaptador não implementar o método load().
-     * @throws {Error} Se o adaptador recusar a infraestrutura subscrita.
-     */
-/**
      * Carrega dados delegando a operação a um adaptador.
      *
      * O adaptador deve expor uma função load(allocator). Ela é chamada
@@ -1461,18 +1144,6 @@ export default class Balloc {
     // ============= UTILITÁRIOS ==============
 
     /**
-     * [OBSOLETO]
-     * Impede operações de modificação sobre um bloco emprestado.
-     *
-     * Verifica a flag VIEW_LOCK no header associado ao endereço informado.
-     *
-     * @param {number} headerAddress - Endereço do header no controlBus.
-     * @returns {void}
-     * @throws {Error} Se o bloco estiver emprestado por withView().
-     * @deprecated
-     * @private
-     */
-/**
      * Método interno obsoleto sem implementação.
      *
      * Não verifica o estado de empréstimo de nenhum bloco.
@@ -1486,16 +1157,6 @@ export default class Balloc {
     }
 
     /**
-     * [OBSOLETO]
-     * Impede operações que substituem ou remanejam o dataBus
-     * enquanto existir algum segmento emprestado.
-     *
-     * @returns {void}
-     * @throws {Error} Se existir algum bloco emprestado por withView().
-     * @private
-     * @deprecated
-     */
-/**
      * Método interno obsoleto sem implementação.
      *
      * Não verifica a existência de views emprestadas.
@@ -1508,26 +1169,6 @@ export default class Balloc {
     }
 
     /**
-     * [USO INTERNO][OBSOLETO]
-     * Decodifica os metadados associados a um handler.
-     *
-     * O handler é dividido em geração e endereço do header. O cookie armazenado
-     * no header é então recalculado para validar a combinação; somente após
-     * essa validação os metadados são lidos.
-     *
-     * Os campos decodificados são escritos no objeto `out`, que é retornado
-     * pela própria função. O objeto pode ser reutilizado entre chamadas para
-     * evitar novas alocações.
-     *
-     * @param {number} handler - Handler a ser decodificado e validado.
-     * @param {Metadata} out - Objeto que receberá os metadados decodificados.
-     * @returns {Metadata} A mesma referência fornecida em `out`.
-     * @throws {Error} Se o cookie do header não corresponder ao handler ou
-     * se o handler não identificar um header válido.
-     * @private
-     * @deprecated
-     */
-/**
      * Método interno obsoleto sem implementação.
      *
      * Não decodifica handlers nem preenche o objeto de saída.
@@ -1542,28 +1183,6 @@ export default class Balloc {
     }
 
     /**
-     * [USO INTERNO][OBSOLETO]
-     * Calcula o cookie de validação de um header.
-     *
-     * O cookie é derivado do endereço do header e dos 11 bits da geração por
-     * meio de fast hash.
-     * O resultado é reduzido para 8 bits.
-     *
-     * O valor zero é reservado como indicador de header inválido; por isso,
-     * quando o cálculo produz zero, o método retorna `1`.
-     *
-     * O cookie não constitui um mecanismo criptográfico. Sua finalidade é
-     * detectar handlers inválidos, stale ou corrompidos dentro do modelo de
-     * gerenciamento de memória do alocador.
-     *
-     * @param {number} addr - Endereço do header.
-     * @param {number} gen - Geração associada ao handler. Somente os 11 bits
-     * menos significativos são considerados.
-     * @returns {number} Cookie de 8 bits no intervalo [1, 255].
-     * @private
-     * @deprecated
-     */
-/**
      * Método interno obsoleto sem implementação.
      *
      * Não calcula cookies de validação.
@@ -1578,17 +1197,6 @@ export default class Balloc {
     }
 
     /**
-     * Retorna a quantidade de regiões atualmente armazenadas na lista de
-     * reciclagem.
-     *
-     * Cada região corresponde a um bloco liberado que não pôde ser devolvido
-     * diretamente ao topo do `dataBus` e, portanto, permanece disponível para
-     * reutilização por uma alocação futura de capacidade idêntica.
-     *
-     * @returns {number} Número de regiões livres mantidas em `recycle`.
-     * @deprecated
-     */
-/**
      * Método obsoleto sem implementação.
      *
      * Não existe lista de regiões recicláveis nesta implementação.
@@ -1600,16 +1208,6 @@ export default class Balloc {
      }
 
     /**
-     * Retorna o total de bytes pertencentes às regiões atualmente armazenadas
-     * na lista de reciclagem.
-     *
-     * O valor é calculado somando a capacidade de cada região livre multiplicada
-     * pela quantidade de regiões registradas para aquela capacidade.
-     *
-     * @returns {number} Número de bytes ocupados por regiões recicláveis.
-     * @deprecated
-     */
-/**
      * Propriedade obsoleta sem implementação.
      *
      * Não calcula bytes recicláveis nesta implementação.
@@ -1621,17 +1219,6 @@ export default class Balloc {
     }
 
     /**
-     * Retorna a quantidade de bytes alocados que não pertencem às regiões
-     * atualmente recicláveis.
-     *
-     * O valor é obtido subtraindo do avanço total do `dataPointer` os bytes
-     * pertencentes às regiões livres mantidas em `recycle`.
-     *
-     * @returns {number} Número de bytes associados às regiões não recicláveis
-     * dentro da área já utilizada pelo `dataBus`.
-     * @deprecated
-     */
-/**
      * Propriedade obsoleta sem implementação.
      *
      * Não calcula bytes alocados nesta implementação.
@@ -1643,15 +1230,6 @@ export default class Balloc {
     }
 
     /**
-     * Retorna a quantidade de bytes ainda não utilizada no topo do `dataBus`.
-     *
-     * Esse espaço corresponde à região entre `dataPointer` e o final da
-     * capacidade atualmente reservada para o buffer.
-     *
-     * @returns {number} Número de bytes disponíveis após `dataPointer`.
-     * @deprecated
-     */
-/**
      * Propriedade obsoleta sem implementação.
      *
      * Não calcula bytes não alocados nesta implementação.
@@ -1663,21 +1241,6 @@ export default class Balloc {
     }
 
     /**
-     * Retorna a razão entre a memória reciclável e a área de heap utilizada.
-     *
-     * A métrica considera como fragmentação as regiões livres mantidas em
-     * `recycle` e utiliza `dataPointer` como denominador. Quando nenhum byte
-     * foi utilizado pelo heap, o resultado é zero.
-     *
-     * O valor não representa a fração de toda a capacidade do `dataBus`, mas
-     * especificamente a proporção de bytes recicláveis dentro da área já
-     * percorrida pelo bump pointer.
-     *
-     * @returns {number} Razão de fragmentação no intervalo [0, 1] em condições
-     * normais de operação.
-     * @deprecated
-     */
-/**
      * Propriedade obsoleta sem implementação.
      *
      * Não calcula uma razão de fragmentação nesta implementação.
