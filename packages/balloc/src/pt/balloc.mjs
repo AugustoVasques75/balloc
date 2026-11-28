@@ -118,6 +118,37 @@ const isTypedArray = (val) => ArrayBuffer.isView(val) && !(val instanceof DataVi
 export default class Balloc {
 
     /**
+     * Cria uma instância do alocador.
+     *
+     * Inicializa o limite usado para validar solicitações de alocação,
+     * o tipo de bucket padrão opcional e as estruturas que associam
+     * handlers aos blocos. Cada bloco recebe seu próprio ArrayBuffer
+     * quando alloc() é chamado.
+     *
+     * @param {number|null} [size=0x80000000] Limite usado na validação
+     * do tamanho solicitado por alloc(). Deve ser um inteiro seguro
+     * entre 2 e 0x80000000.
+     * @param {BucketType|null} [bucketSize=null] Tipo de bucket padrão.
+     * Quando definido, prevalece sobre bucketType em alloc().
+     * @throws {RangeError} Se size ou bucketSize forem inválidos.
+     */
+    constructor(size = null, bucketSize = null) {
+        size = size ?? 0x80000000;
+        if (!Number.isSafeInteger(size) || size < 2 || size > 0x80000000) throw new RangeError(`Parameter size must be in range [2, 0x80000000] but size is ${size}`);
+
+        if (bucketSize !== null && !BUCKET_MAPPING[bucketSize]) {
+            throw new RangeError(`bucketSize must be in ([ 8 || 16 || 32 || 64][ u || i ]) || ([ 16 || 32 || 64][ f ]) but I found ${bucketSize}`);
+        }
+
+        this.maxByteSize = size;
+        this.bucketSize = bucketSize;
+        this.bus = Object.create(null);
+        this.holes = [];
+        this.lastHandler = 0 >>> 0;
+    }
+
+
+    /**
      * Aloca um bloco de memória e retorna seu handler.
      *
      * size define o tamanho do ArrayBuffer em bytes. A view tipada é
