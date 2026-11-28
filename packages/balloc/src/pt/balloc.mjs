@@ -213,12 +213,11 @@ export default class Balloc {
         if (pack.borrowed) throw new Error("Block is borrowed");
 
         const oldCapacity = pack.dataBus.length;
+        if (newSize !== null && (!Number.isSafeInteger(newSize) || newSize <= oldCapacity)) throw new RangeError("Invalid reallocation size");
+
         const maxCapacity = Math.floor((this.maxByteSize - 1) / pack.dataBus.BYTES_PER_ELEMENT);
         const newCapacity = Math.min(newSize ?? oldCapacity * 2, maxCapacity);
-
-        if (!Number.isSafeInteger(newCapacity) || newCapacity <= oldCapacity) {
-            throw new RangeError("Invalid reallocation size");
-        }
+        if (newCapacity <= oldCapacity) throw new RangeError("Invalid reallocation size");
 
         const newBuffer = new ArrayBuffer(newCapacity * pack.dataBus.BYTES_PER_ELEMENT);
         const newDataBus = new globalThis[`${BUCKET_MAPPING[pack.bucketType].type}Array`](newBuffer);
