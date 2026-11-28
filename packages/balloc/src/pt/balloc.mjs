@@ -115,7 +115,7 @@ const isTypedArray = (val) => ArrayBuffer.isView(val) && !(val instanceof DataVi
  */
 
 /**
- * Alocador de blocos de memória com handlers reutilizáveis e views tipadas.
+ * Alocador de blocos de memória com handlers monotônicos e views tipadas.
  *
  * Cada alocação possui um ArrayBuffer próprio; a instância mantém os blocos
  * em um registro indexado por handler e acompanha a ocupação de cada bloco.
@@ -148,8 +148,7 @@ export default class Balloc {
         this.maxByteSize = size;
         this.bucketSize = bucketSize;
         this.bus = Object.create(null);
-        this.holes = [];
-        this.lastHandler = 0 >>> 0;
+        this.lastHandler = 0;
     }
 
 
@@ -161,8 +160,8 @@ export default class Balloc {
      * compatível com esse tamanho de buffer. Se a instância tiver
      * bucketSize definido, ele prevalece sobre bucketType.
      *
-     * Handlers liberados são reutilizados antes da criação de um novo
-     * identificador.
+     * Cada alocação recebe um handler monotônico, nunca reutilizado. O espaço
+     * de identificadores é limitado a 32 bits sem sinal.
      *
      * @param {number} [size=16] Tamanho do ArrayBuffer em bytes. Deve ser
      * inteiro seguro, maior ou igual a 2 e menor que maxByteSize.
@@ -175,9 +174,10 @@ export default class Balloc {
         if (!BUCKET_MAPPING[bucketType]) {
             throw new RangeError(`bucketSize must be in ([ 8 || 16 || 32 || 64][ u || i ]) || ([ 16 || 32 || 64][ f ]) but I found ${bucketType}`);
         }
-        if (!Number.isSafeInteger(size) || size < 2 || size >= this.maxByteSize) throw new RangeError(`Parameter size must be in range [2, ${this.maxByteSize}] but size is ${size}`);
+        if (!Number.isSafeInteger(size) || size < 2 || size >= this.maxByteSize || size % (BUCKET_MAPPING[bucketType].bits / 8) !== 0) throw new RangeError(`Parameter size must be an aligned integer in range [2, ${this.maxByteSize}) for ${bucketType}`);
 
-        const newHandler = this.holes.length > 0 ? this.holes.pop() : ++this.lastHandler;
+        if (this.lastHandler >= 0xFFFFFFFF) throw new RangeError("Handler space exhausted");
+        const newHandler = ++this.lastHandler;
         const newPack = this.bus[newHandler] = Object.create(null);
 
         newPack.bucketType = bucketType;
@@ -211,14 +211,15 @@ export default class Balloc {
         if (pack.borrowed) throw new Error("Block is borrowed");
 
         const oldCapacity = pack.dataBus.length;
-        const newCapacity = Math.min(newSize ?? oldCapacity * 2, this.maxByteSize);
+        const maxCapacity = Math.floor((this.maxByteSize - 1) / pack.dataBus.BYTES_PER_ELEMENT);
+        const newCapacity = Math.min(newSize ?? oldCapacity * 2, maxCapacity);
 
         if (!Number.isSafeInteger(newCapacity) || newCapacity <= oldCapacity) {
             throw new RangeError("Invalid reallocation size");
         }
 
         const newBuffer = new ArrayBuffer(newCapacity * pack.dataBus.BYTES_PER_ELEMENT);
-        const newDataBus = new globalThis[`${pack.bucketType}Array`](newBuffer);
+        const newDataBus = new globalThis[`${BUCKET_MAPPING[pack.bucketType].type}Array`](newBuffer);
 
         newDataBus.set(pack.dataBus.subarray(0, pack.occupied));
 
@@ -252,14 +253,14 @@ export default class Balloc {
         if (pack.borrowed) throw new Error("Block is borrowed");
 
         const oldCapacity = pack.dataBus.length;
-        const newCapacity = Math.max(2, 32 - Math.clz32(Math.max(2, pack.occupied) - 1));
+        const newCapacity = 2 ** Math.ceil(Math.log2(Math.max(2, pack.occupied)));
 
         if (!Number.isSafeInteger(newCapacity) || newCapacity >= oldCapacity) {
             throw new RangeError("Invalid reallocation size");
         }
 
         const newBuffer = new ArrayBuffer(newCapacity * pack.dataBus.BYTES_PER_ELEMENT);
-        const newDataBus = new globalThis[`${pack.bucketType}Array`](newBuffer);
+        const newDataBus = new globalThis[`${BUCKET_MAPPING[pack.bucketType].type}Array`](newBuffer);
 
         newDataBus.set(pack.dataBus.subarray(0, pack.occupied));
 
@@ -271,9 +272,9 @@ export default class Balloc {
     }
 
 /**
-     * Libera um bloco e disponibiliza seu handler para reutilização.
+     * Libera um bloco e invalida permanentemente seu handler.
      *
-     * Remove a entrada de bus e insere o handler em holes. Não há
+     * Remove a entrada de bus. Handlers não são reutilizados. Não há
      * coalescência ou reciclagem de regiões de um heap compartilhado.
      *
      * @param {number} handler Handler do bloco a liberar.
@@ -287,7 +288,6 @@ export default class Balloc {
         if (pack.borrowed) throw new Error("Block is borrowed");
 
         delete this.bus[handler];
-        this.holes.push(handler);
     }
     // ========== RECICLAGEM ==========
 
@@ -389,12 +389,8 @@ export default class Balloc {
     }
 
     /**
-     * Lê o elemento no índice atual de ocupação e decrementa a ocupação.
-     *
-     * A implementação acessa dataBus[occupied] antes de reduzir occupied;
-     * portanto, não lê o último elemento ocupado pela convenção usual de
-     * índices baseados em zero. Quando o bloco está vazio, a ocupação também
-     * é decrementada.
+     * Remove e retorna o último elemento ocupado. Se o bloco estiver vazio,
+     * retorna undefined sem alterar a ocupação.
      *
      * @param {number} handler Handler do bloco.
      * @returns {number|bigint|undefined} Valor encontrado no índice anterior
@@ -412,7 +408,8 @@ export default class Balloc {
             throw new Error("Block is borrowed");
         }
 
-        return pack.dataBus[pack.occupied--];
+        if (pack.occupied === 0) return undefined;
+        return pack.dataBus[--pack.occupied];
     }
 
     /**
@@ -672,12 +669,11 @@ export default class Balloc {
      * @param {number} handler Handler do bloco.
      * @param {number|bigint} value Valor usado no preenchimento.
      * @param {number} [start=0] Índice inicial.
-     * @param {number|null} [end=null] Índice final passado diretamente
-     * à API nativa; null é convertido para zero.
+     * @param {number} [end=pack.dataBus.length] Índice final exclusivo.
      * @returns {void}
      * @throws {Error} Se o handler não existir ou o bloco estiver emprestado.
      */
-    fill(handler, value, start = 0, end = null) {
+    fill(handler, value, start = 0, end = undefined) {
         if (!Object.hasOwn(this.bus, handler)) {
             throw new Error("Invalid or corrupted handle");
         }
@@ -689,7 +685,7 @@ export default class Balloc {
         }
 
         pack.dataBus.fill(value, start, end);
-        pack.occupied = pack.dataBus.length;
+        pack.occupied = Math.max(pack.occupied, end === undefined ? pack.dataBus.length : Math.min(pack.dataBus.length, end < 0 ? pack.dataBus.length + end : end));
     }
 
     /**
@@ -1033,7 +1029,7 @@ export default class Balloc {
         if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
 
         const pack = this.bus[handler];
-        const cloned = this.alloc(pack.dataBus.length, pack.bucketType);
+        const cloned = this.alloc(pack.dataBus.byteLength, pack.bucketType);
         const clonePack = this.bus[cloned];
 
         clonePack.dataBus.set(pack.dataBus);
@@ -1137,8 +1133,9 @@ export default class Balloc {
 
         if (envelope.v !== 2) throw new Error(`Unsupported serialized block version: ${envelope.v}`);
 
-        if (envelope.bucketType !== this.bucketType) {
-            throw new Error(`Can't load data, ${this.bucketType} expected but ${envelope.bucketType} found.`);
+        if (!BUCKET_MAPPING[envelope.bucketType]) throw new TypeError(`Unsupported bucket type: ${envelope.bucketType}`);
+        if (this.bucketSize !== null && envelope.bucketType !== this.bucketSize) {
+            throw new Error(`Can't load data, ${this.bucketSize} expected but ${envelope.bucketType} found.`);
         }
 
         if (!Number.isSafeInteger(envelope.capacity) || envelope.capacity < 2 || envelope.capacity > 2 ** 31) {
@@ -1151,15 +1148,18 @@ export default class Balloc {
 
         const payload = envelope.payload;
 
-        if (!isTypedArray(payload) || payload.constructor !== this.bucketArray || payload.length !== envelope.occupied) {
-            throw new TypeError(`Invalid payload: expected ${this.bucketType}Array with ${envelope.occupied} elements`);
+        const mapping = BUCKET_MAPPING[envelope.bucketType];
+        const TypedArray = globalThis[`${mapping.type}Array`];
+        const bytesPerElement = mapping.bits / 8;
+        if (!isTypedArray(payload) || payload.constructor !== TypedArray || payload.length !== envelope.occupied) {
+            throw new TypeError(`Invalid payload: expected ${mapping.type}Array with ${envelope.occupied} elements`);
         }
 
-        if (payload.BYTES_PER_ELEMENT !== this.wordSize || payload.byteLength !== envelope.occupied * this.wordSize) {
+        if (payload.BYTES_PER_ELEMENT !== bytesPerElement || payload.byteLength !== envelope.occupied * bytesPerElement) {
             throw new TypeError("Serialized payload has an invalid element size");
         }
 
-        const handler = this.alloc(envelope.capacity, envelope.bucketType);
+        const handler = this.alloc(envelope.capacity * bytesPerElement, envelope.bucketType);
         const pack = this.bus[handler];
 
         pack.dataBus.set(payload);
