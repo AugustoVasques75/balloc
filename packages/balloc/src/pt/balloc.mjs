@@ -233,10 +233,12 @@ export default class Balloc {
      * Reduz a capacidade do bloco para uma quantidade calculada a partir
      * de sua ocupação.
      *
-     * A nova capacidade é a menor potência de dois que comporta os elementos
-     * ocupados, com mínimo de dois elementos. Um novo ArrayBuffer é criado,
-     * os elementos ocupados são copiados e o armazenamento do bloco é
-     * substituído. Não há reciclagem de regiões nem compactação de heap.
+     * O valor calculado é max(2, 32 - clz32(max(2, occupied) - 1)) e é usado
+     * diretamente como quantidade de elementos, não como expoente de uma
+     * potência de dois. O método cria um novo ArrayBuffer e tenta copiar
+     * todos os elementos ocupados; se essa quantidade exceder o novo
+     * comprimento, TypedArray.set() lança RangeError. Não há reciclagem
+     * de regiões nem compactação de heap.
      *
      * @param {number} handler Handler do bloco.
      * @returns {void}
@@ -1106,15 +1108,19 @@ export default class Balloc {
      *
      * Aceita somente ArrayBuffer ou Uint8Array. Valida a estrutura do envelope,
      * a versão 2, a compatibilidade de bucketType com this.bucketType,
-     * a capacidade, a ocupação e o tipo e comprimento do payload. Em seguida,
-     * aloca um novo bloco e restaura os elementos e a ocupação.
+     * a capacidade, a ocupação e o tipo e comprimento do payload. O construtor
+     * não inicializa this.bucketType nem this.bucketArray; por isso, em uma
+     * instância criada normalmente, a validação de tipo rejeita o envelope
+     * antes da alocação. Se essas propriedades forem definidas externamente,
+     * a capacidade serializada ainda é passada a alloc() como tamanho em bytes,
+     * embora o envelope a registre em elementos.
      *
      * @param {Uint8Array|ArrayBuffer} serialized Buffer com o envelope CBOR.
      * @returns {number} Handler do bloco restaurado.
      * @throws {TypeError} Se a entrada, o envelope ou o payload tiverem
      * tipos ou estruturas inválidos.
      * @throws {Error} Se a versão não for 2 ou o tipo de bucket divergir
-     * de this.bucketType.
+     * de this.bucketType (propriedade não inicializada pelo construtor).
      * @throws {RangeError} Se a capacidade ou a ocupação forem inválidas.
      */
     load(serialized) {
