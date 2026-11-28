@@ -110,8 +110,8 @@ const isTypedArray = (val) => ArrayBuffer.isView(val) && !(val instanceof DataVi
  * armazenar os dados, retornando o handler que identifica o bloco principal.
  *
  * @typedef {Object} FormatAdapter
- * @property {(allocator: Balloc) => number} load - Carrega os dados no alocador
- * e retorna o handler correspondente.
+ * @property {(allocator: Balloc) => *} load - Carrega os dados no alocador
+ * e retorna o resultado da operação. O Balloc repassa esse valor sem validá-lo.
  */
 
 /**
@@ -419,7 +419,7 @@ export default class Balloc {
      * @param {number} handler - Handler do bloco.
      * @returns {number|undefined} Último valor ocupado ou `undefined` se o
      * bloco estiver vazio.
-     * @throws {Error} Se o handler for inválido ou estiver corrompido.
+     * @throws {Error} Se o handler não existir ou o bloco estiver emprestado.
      */
     peek(handler) {
         if (!Object.hasOwn(this.bus, handler)) {
@@ -661,15 +661,17 @@ export default class Balloc {
     /**
      * Preenche a view tipada usando os limites fornecidos.
      *
-     * A operação segue a semântica de TypedArray.prototype.fill() para
-     * start e end. Independentemente do intervalo preenchido, a implementação
-     * define a ocupação como o comprimento total da view.
+     * A operação delega o preenchimento a TypedArray.prototype.fill().
+     * Como end tem valor padrão null e é passado explicitamente, ele é
+     * convertido para zero pela API nativa; portanto, a chamada padrão
+     * normalmente não preenche elementos. Independentemente do intervalo,
+     * a implementação define a ocupação como o comprimento total da view.
      *
      * @param {number} handler Handler do bloco.
      * @param {number|bigint} value Valor usado no preenchimento.
      * @param {number} [start=0] Índice inicial.
-     * @param {number|null} [end=null] Índice final; null equivale ao argumento
-     * omitido e preenche até o fim da view.
+     * @param {number|null} [end=null] Índice final passado diretamente
+     * à API nativa; null é convertido para zero.
      * @returns {void}
      * @throws {Error} Se o handler não existir ou o bloco estiver emprestado.
      */
@@ -758,9 +760,9 @@ export default class Balloc {
     * O resultado é uma `TypedArray` do mesmo tipo configurado por
     * `bucketSize`. A capacidade física não ocupada não é incluída no resultado.
     *
-    * A operação não expõe diretamente o armazenamento interno: o método
-    * utiliza `TypedArray.prototype.slice()`, produzindo uma nova view com
-    * armazenamento independente.
+    * A operação não expõe diretamente o armazenamento interno:
+    * `TypedArray.prototype.slice()` produz uma cópia com armazenamento
+    * independente.
     *
     * @param {number} handler - Handler do bloco.
     * @returns {TypedArray} Cópia dos elementos ocupados pelo bloco. Quando
