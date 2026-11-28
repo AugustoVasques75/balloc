@@ -6,22 +6,15 @@ import { encode, decode } from 'cbor-x';
 const UNKNOWN = 0xFFFFFFFF >>> 0;
 
 /**
- * Tamanhos e tipos de bucket válidos. 
- * Somente tamanhos 8, 16, 32 e 64 bits são suportados para tipos inteiros e 
- * Somente tamanhos 16, 32 e 64 bits são suportados para floats.
- * Somente tipos de dados são suportados:
- * u = usigned integer
- * i = signed integer
- * f = float
- * 
- * Sintaxe do identificador de bucket:
- * 
- * [Tamanho em bits][tipo de dados]
- * 
- * Exemplos:
- * Um bucket inteiro não sinalizado de 32-bits: 32u
- * Um bucket inteiro sinalizado de 64-bits: 64i
- * 
+ * Mapeia identificadores de bucket para o construtor de TypedArray e
+ * a largura do elemento em bits.
+ *
+ * Inteiros aceitam larguras de 8, 16, 32 e 64 bits; ponto flutuante
+ * aceita 16, 32 e 64 bits. Os sufixos são u (inteiro não sinalizado),
+ * i (inteiro sinalizado) e f (ponto flutuante).
+ *
+ * O identificador segue o formato [largura][tipo], por exemplo, 32u,
+ * 64i ou 32f.
  */
 const BUCKET_MAPPING = Object.freeze({
     "8u": { type: "Uint8", bits: 8 },
@@ -47,21 +40,23 @@ const BUCKET_MAPPING = Object.freeze({
  */
 
 /**
- * Flag de endianness do sistema.
+ * Constante legada de detecção de endianness.
  *
- * Detecta se o sistema é Little Endian, o que afeta
- * a ordem de bytes em operações DataView.
+ * Não é utilizada pela implementação atual, que mantém cada bloco em
+ * uma TypedArray própria.
+ *
+ * @deprecated
  */
 const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
 
 /**
- * Formato dos metadados.
+ * Layout legado de header de metadados.
  *
- * [32bits address][32bits occupied][8bits capacity][8bits cookie][8bits flags][40bits reserved]
+ * A implementação atual não cria headers nem utiliza este formato;
+ * cada bloco mantém seus metadados no objeto armazenado em bus.
  *
- *
- * Total: 16 bytes
+ * @deprecated
  */
 const HEADER_SIZE = 16 >>> 0;
 const ADDRESS_OFFSET = 0 >>> 0;
@@ -71,8 +66,12 @@ const COOKIE_OFFSET = 9 >>> 0;
 const FLAGS_OFFSET = 10 >>> 0;
 
 /**
- * Flags:
- * bit 0: VIEW_LOCK
+ * Flag legada de empréstimo de view.
+ *
+ * O estado atual é mantido na propriedade borrowed de cada bloco,
+ * não em um campo de flags de header.
+ *
+ * @deprecated
  */
 const VIEW_LOCK = 1 >>> 0;
 
@@ -81,16 +80,19 @@ const ROTATE_32BITS = 4294967296;
 const CLAMP_11BITS = 0x7FF >>> 0;
 
 /**
- * Estrutura contendo os metadado codificados num handler.
- * 
+ * Tipo legado para os metadados do modelo anterior de handles e headers.
+ *
+ * Não representa a estrutura dos blocos na implementação atual.
+ *
  * @typedef {Object} Metadata
- * @property {number} byteCapacity - A capacidade em bytes do bloco de memória.
- * @property {number} capacityExponent - A capacidade do bloco de memória expresso como exponte de base dois.
- * @property {number} dataAddress - Endereço do bloco de memória dentro do dataBus.
- * @property {number} generation - Geração cujo o handler pertence.
- * @property {number} headerAddress - Endereço do header dentro do controlBus.
- * @property {number} occupied - Número de elementos ocupados no bloco.
- * @property {number} borrowed - Flag indicando se o foi o bloco foi emprestado por withView().
+ * @property {number} byteCapacity Capacidade legada em bytes.
+ * @property {number} capacityExponent Expoente legado da capacidade.
+ * @property {number} dataAddress Endereço legado no dataBus.
+ * @property {number} generation Geração legada do handler.
+ * @property {number} headerAddress Endereço legado do header.
+ * @property {number} occupied Quantidade de elementos ocupados.
+ * @property {number} borrowed Estado legado de empréstimo.
+ * @deprecated
  */
 
 /**
@@ -113,7 +115,10 @@ const isTypedArray = (val) => ArrayBuffer.isView(val) && !(val instanceof DataVi
  */
 
 /**
- * Echo Stack Dual Bus Bump Allocator with ReBump GC.
+ * Alocador de blocos de memória com handlers reutilizáveis e views tipadas.
+ *
+ * Cada alocação possui um ArrayBuffer próprio; a instância mantém os blocos
+ * em um registro indexado por handler e acompanha a ocupação de cada bloco.
  */
 export default class Balloc {
 
