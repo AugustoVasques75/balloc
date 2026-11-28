@@ -354,6 +354,15 @@ describe("Balloc 2.0.0", () => {
             expect(memory.occupied(target)).toBe(2);
         });
 
+        it("copy rejects invalid slot counts without corrupting occupancy", () => {
+            const memory = new Balloc(128, "8u");
+            const source = memory.alloc(8);
+            const target = memory.alloc(8);
+            memory.put(source, [1, 2]);
+            for (const slots of [-1, 1.5, NaN, Infinity]) expect(() => memory.copy(source, target, slots)).toThrow(RangeError);
+            expect(memory.occupied(target)).toBe(0);
+        });
+
         it("append concatenates source values into available target capacity", () => {
             const memory = new Balloc(128, "8u");
             const target = memory.alloc(8);
@@ -370,6 +379,16 @@ describe("Balloc 2.0.0", () => {
             memory.put(handler, [1, 2, 3, 4, 5]);
             memory.copyWithin(handler, 1, 0, 4);
             expect(memory.pick(handler)).toEqual(new Uint8Array([1, 1, 2, 3, 4]));
+        });
+
+        it("copyWithin rejects non-finite indices without corrupting occupancy", () => {
+            const memory = new Balloc(64, "8u");
+            const handler = memory.alloc(8);
+            memory.put(handler, [1, 2, 3]);
+            expect(() => memory.copyWithin(handler, NaN, 0, 1)).toThrow(RangeError);
+            expect(() => memory.copyWithin(handler, 0, 0, Infinity)).toThrow(RangeError);
+            expect(memory.occupied(handler)).toBe(3);
+            expect(memory.pick(handler)).toEqual(new Uint8Array([1, 2, 3]));
         });
 
         it("clone preserves byte capacity, type, occupancy and contents independently", () => {
@@ -397,6 +416,25 @@ describe("Balloc 2.0.0", () => {
             expect(memory.pick(b)).toEqual(new Uint8Array([1, 2]));
             expect(memory.length(a)).toBe(8);
             expect(memory.length(b)).toBe(4);
+        });
+    });
+
+    describe("capacity state", () => {
+        it("isFull tracks occupancy after push, pop, clear and realloc", () => {
+            const memory = new Balloc(64, "8u");
+            const handler = memory.alloc(2);
+            expect(memory.isFull(handler)).toBe(false);
+            memory.push(handler, 1);
+            memory.push(handler, 2);
+            expect(memory.isFull(handler)).toBe(true);
+            memory.pop(handler);
+            expect(memory.isFull(handler)).toBe(false);
+            memory.fillAll(handler, 7);
+            expect(memory.isFull(handler)).toBe(true);
+            memory.clear(handler);
+            expect(memory.isFull(handler)).toBe(false);
+            memory.realloc(handler, 4);
+            expect(memory.isFull(handler)).toBe(false);
         });
     });
 
