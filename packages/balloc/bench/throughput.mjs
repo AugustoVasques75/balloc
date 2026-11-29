@@ -166,20 +166,23 @@ export class AVLTree {
     /**
      * Verifica se a capacidade atual permite uma nova alocação.
      */
-    ensureCapacity() {
-        if (this.nextIndex < this.capacity || this.freeHead !== 0) return;
-        if (this.capacity >= 0x10000000) throw new RangeError("AVLTree capacity limit reached");
+    ensureCapacity(additional = 1) {
+        if (!Number.isSafeInteger(additional) || additional < 0) throw new RangeError("additional must be a non-negative safe integer");
+        const required = this.nextIndex + additional;
+        if (required <= this.capacity) return;
+
+        let newCapacity = this.capacity;
+        while (newCapacity < required) {
+            if (newCapacity >= 0x10000000) throw new RangeError("AVLTree capacity limit reached");
+            newCapacity *= 2;
+        }
 
         const oldCapacity = this.capacity;
-        const newCapacity = oldCapacity * 2;
-
         this.growArena32(this.keys, oldCapacity, newCapacity);
         this.growArena32(this.left, oldCapacity, newCapacity);
         this.growArena32(this.right, oldCapacity, newCapacity);
-
         this.growArena8(this.balance, Math.ceil(oldCapacity / 4), Math.ceil(newCapacity / 4));
         this.growArena8(this.height, oldCapacity, newCapacity);
-
         this.capacity = newCapacity;
     }
 
@@ -484,30 +487,68 @@ export class AVLTree {
      * @returns {boolean}
      */
     insert(key, value) {
-        if (!Number.isInteger(key) || key < 0 || key > 0xFFFFFFFF) {
-            throw new RangeError("key must be an unsigned 32-bit integer");
-        }
-
+        if (!Number.isInteger(key) || key < 0 || key > 0xFFFFFFFF) throw new RangeError("key must be an unsigned 32-bit integer");
         this.ensureCapacity();
 
         return this.withViews((keys, left, right, balance, height) => {
             const oldSize = this.size;
-
             this.root = this.insertNode(this.root, key, value, keys, left, right, balance, height);
-
             const inserted = this.size !== oldSize;
-
             if (inserted) this.arrangement++;
-
             return inserted;
         });
     }
 
     /**
-     * Verifica se uma chave está presente na árvore.
+     * Insere vários pares [key, value] usando um único empréstimo das views.
+     * Retorna a quantidade de chaves novas; chaves duplicadas são ignoradas.
+     *
+     * @param {Array<[number, *]>} entries
+     * @returns {number}
+     */
+    insertMany(entries) {
+        if (!Array.isArray(entries)) throw new TypeError("entries must be an array");
+        for (const entry of entries) {
+            if (!Array.isArray(entry) || entry.length < 2) throw new TypeError("each entry must be a [key, value] pair");
+            const key = entry[0];
+            if (!Number.isInteger(key) || key < 0 || key > 0xFFFFFFFF) throw new RangeError("key must be an unsigned 32-bit integer");
+        }
+        this.ensureCapacity(entries.length);
+
+        return this.withViews((keys, left, right, balance, height) => {
+            let inserted = 0;
+            for (const [key, value] of entries) {
+                const oldSize = this.size;
+                this.root = this.insertNode(this.root, key, value, keys, left, right, balance, height);
+                if (this.size !== oldSize) {
+                    inserted++;
+                    this.arrangement++;
+                }
+            }
+            return inserted;
+        });
+    }
+
+    /**
+     * Verifica se uma chave está presente no índice auxiliar de valores.
+     * Esta operação não percorre a árvore AVL.
      */
     has(key) {
         return Object.hasOwn(this.value, key);
+    }
+
+    /**
+     * Verifica a presença de uma chave percorrendo os nós da AVL.
+     */
+    hasTree(key) {
+        return this.withViews((keys, left, right) => {
+            let current = this.root;
+            while (current !== 0) {
+                if (key === keys[current]) return true;
+                current = key < keys[current] ? left[current] : right[current];
+            }
+            return false;
+        });
     }
 
     /**
@@ -523,10 +564,30 @@ export class AVLTree {
     delete(key) {
         return this.withViews((keys, left, right, balance, height) => {
             this.root = this.removeNode(this.root, key, keys, left, right, balance, height);
-
             if (this._deleteRemoved) this.arrangement++;
-
             return this._deleteRemoved;
+        });
+    }
+
+    /**
+     * Remove várias chaves usando um único empréstimo das views.
+     * Retorna a quantidade de chaves efetivamente removidas.
+     *
+     * @param {number[]} keysToDelete
+     * @returns {number}
+     */
+    deleteMany(keysToDelete) {
+        if (!Array.isArray(keysToDelete)) throw new TypeError("keysToDelete must be an array");
+        return this.withViews((keys, left, right, balance, height) => {
+            let removed = 0;
+            for (const key of keysToDelete) {
+                this.root = this.removeNode(this.root, key, keys, left, right, balance, height);
+                if (this._deleteRemoved) {
+                    removed++;
+                    this.arrangement++;
+                }
+            }
+            return removed;
         });
     }
 
@@ -773,69 +834,55 @@ export class AVLTreeDeserializationError extends Error {
 }
 
 
+function report(label, operations, duration) {
+    const opsPerSec = operations / (duration / 1000);
+    console.log(`[${label}] ${opsPerSec.toLocaleString(undefined, { maximumFractionDigits: 2 })} ops/sec (${(opsPerSec / 1_000_000).toFixed(2)} MOps/s) - Tempo: ${duration.toFixed(2)}ms`);
+}
+
 function runBenchmark() {
     const iterations = 1_000_000;
+    const entries = Array.from({ length: iterations }, (_, key) => [key, key]);
+    const keys = Array.from({ length: iterations }, (_, key) => key);
     const tree = new AVLTree();
 
-    console.log(`Iniciando teste de performance com ${iterations.toLocaleString()} operações...\n`);
+    console.log(`Iniciando benchmark com ${iterations.toLocaleString()} operações...\\n`);
 
-    // Teste de inserção (insert)
     let start = performance.now();
-    for (let i = 0; i < iterations; i++) {
-        tree.insert(i, i);
-    }
+    for (const [key, value] of entries) tree.insert(key, value);
     let duration = performance.now() - start;
-    let opsPerSec = (iterations / (duration / 1000));
-    let mOps = opsPerSec / 1_000_000;
-    console.log(`${tree.size} elementos na lista`);
-    console.log(`[Teste de inserção - insert(key, value)] ${opsPerSec.toLocaleString(undefined, { maximumFractionDigits: 2 })} ops/sec (${mOps.toFixed(2)} MOps/s) - Tempo: ${duration.toFixed(2)}ms`);
-
-    console.log("Inicializando Validador");
+    console.log(`${tree.size} elementos na árvore`);
+    report("insert individual (crescimento automático)", iterations, duration);
     console.log(tree.validate());
-    
 
-
-    // Teste de travessia (has)
     start = performance.now();
-    for (let i = 0; i < iterations; i++) {
-        tree.has(i);
-    }
+    for (const key of keys) tree.hasTree(key);
     duration = performance.now() - start;
-    opsPerSec = (iterations / (duration / 1000));
-    mOps = opsPerSec / 1_000_000;
-    console.log(`${tree.size} elementos na lista`);
-    console.log(`[Teste de existencia com chaves existentes - has(key)] ${opsPerSec.toLocaleString(undefined, { maximumFractionDigits: 2 })} ops/sec (${mOps.toFixed(2)} MOps/s) - Tempo: ${duration.toFixed(2)}ms`);
+    report("hasTree (busca AVL)", iterations, duration);
 
-
-start = performance.now();
-let count = 0;
-for (const [key, value] of tree.inBetween(400_000, 600_000)) {
-    count++;
-}
-
-duration = performance.now() - start;
-opsPerSec =(iterations / (duration / 1000));
-mOps = opsPerSec / 1_000_000;
-
-console.log(`${count} elementos percorridos`);
-console.log(`[Teste de intervalo - inBetween(start, end)] ${opsPerSec.toLocaleString(undefined, { maximumFractionDigits: 2 })} ops/sec (${mOps.toFixed(2)} MOps/s) - Tempo: ${duration.toFixed(2)}ms`);
-
-
-
-    // Teste de remoção (deleteFirst)
     start = performance.now();
-    for (let i = 0; i < iterations; i++) {
-        tree.delete(i);
-    }
+    for (const key of keys) tree.has(key);
     duration = performance.now() - start;
-    opsPerSec = (iterations / (duration / 1000));
-    mOps = opsPerSec / 1_000_000;
-    console.log(`${tree.size} elementos na lista`);
-    console.log(`[Teste de remoção - delete(key)] ${opsPerSec.toLocaleString(undefined, { maximumFractionDigits: 2 })} ops/sec (${mOps.toFixed(2)} MOps/s) - Tempo: ${duration.toFixed(2)}ms`);
-    
-    console.log("Inicializando Validador");
+    report("has (índice auxiliar Object)", iterations, duration);
+
+    let count = 0;
+    start = performance.now();
+    for (const entry of tree.inBetween(400_000, 600_000)) count++;
+    duration = performance.now() - start;
+    console.log(`${count} elementos percorridos`);
+    report("inBetween (elementos efetivamente emitidos)", count, duration);
+
+    start = performance.now();
+    const removed = tree.deleteMany(keys);
+    duration = performance.now() - start;
+    report("deleteMany (remoção em lote)", removed, duration);
     console.log(tree.validate());
-}
 
+    const batchTree = new AVLTree(iterations);
+    start = performance.now();
+    const inserted = batchTree.insertMany(entries);
+    duration = performance.now() - start;
+    report("insertMany (capacidade pré-reservada)", inserted, duration);
+    console.log(batchTree.validate());
+}
 
 runBenchmark();
