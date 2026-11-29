@@ -4,6 +4,23 @@
 
 Version: **2.0.0**
 
+## Version 2.0.0: breaking change from 1.x
+
+**Balloc 2.0.0 is an architectural redesign and is not backward-compatible with the 1.x series. It is not a drop-in upgrade.** Applications written for 1.x must be reviewed and adapted before upgrading.
+
+The memory-management model has changed fundamentally:
+
+| Version 1.x | Version 2.0.0 |
+|---|---|
+| Shared heap managed by the allocator. | Each allocation owns an independent `ArrayBuffer`. |
+| Bump allocation and region-oriented memory management. | Independent blocks addressed by numeric handles. |
+| Allocation metadata and heap-oriented operations. | Per-block typed-array capacity and logical occupancy. |
+| Region recycling and heap compaction/garbage-collection workflows. | Explicit block lifecycle through `alloc()`, `realloc()`, `shrink()`, and `free()`. |
+
+The public programming model has changed along with the storage architecture. Do not assume that 1.x methods, internal structures, handles, allocation assumptions, or existing application code map directly to the 2.0.0 API. In particular, code coupled to the former shared heap, metadata, allocation regions, recycling, or compaction must be redesigned around independent blocks and the 2.0.0 public API.
+
+**Upgrade guidance:** treat the move from 1.x to 2.0.0 as a major migration. Review all Balloc integration points and adapt allocation, access, lifetime, and serialization logic to the 2.0.0 contracts before deploying. A package-version change alone is not a sufficient migration.
+
 ## Features
 
 - Typed storage backed by JavaScript `TypedArray` instances.
