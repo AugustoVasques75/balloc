@@ -21,6 +21,10 @@ The public programming model has changed along with the storage architecture. Do
 
 **Upgrade guidance:** treat the move from 1.x to 2.0.0 as a major migration. Review all Balloc integration points and adapt allocation, access, lifetime, and serialization logic to the 2.0.0 contracts before deploying. A package-version change alone is not a sufficient migration.
 
+## Migration from 1.x
+
+See the [Balloc 1.x to 2.0.0 migration guide](./docs/MIGRATION%20%E2%80%94%20balloc.en.md) before upgrading an existing application.
+
 ## Features
 
 - Typed storage backed by JavaScript `TypedArray` instances.
