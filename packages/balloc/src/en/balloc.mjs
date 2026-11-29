@@ -252,7 +252,7 @@ export default class Balloc {
      * @param {number} handler - Block handle.
      * @param {number} value - Value to insert.
      * @returns {boolean} `true` if the value was inserted; `false` if the block
-     * if no space is available.
+     * has no available space.
      * @throws {Error} If the handle is invalid or corrupted, or the block is borrowed by withView().
      * 
      */
