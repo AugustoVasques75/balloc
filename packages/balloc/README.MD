@@ -205,7 +205,24 @@ Resizing copies the occupied elements to the new buffer. A block cannot be resiz
 | `clone(handler)` | Creates an independent block containing a copy of the source block. |
 | `swap(source, target)` | Swaps the block objects associated with two handles without changing the handles. |
 
-## Borrowed views
+
+### Data ingestion
+
+`loadData(adapter)` delegates synchronous ingestion to an adapter with a `load(allocator)` method. The adapter receives the current Balloc instance, performs its allocations through the public API, and its return value is passed through unchanged.
+
+```js
+const handler = memory.loadData({
+    load(allocator) {
+        const block = allocator.alloc(4, "8u");
+        allocator.put(block, new Uint8Array([255, 0, 0, 255]));
+        return block;
+    }
+});
+```
+
+Balloc does not manage adapter transactions. If an adapter creates multiple blocks and a later operation fails, cleanup of those allocations is the adapter's responsibility.
+
+### Memory views
 
 `withView()` provides synchronous, zero-copy access to the occupied elements of one or more blocks. The callback receives typed-array subviews that share the blocks' storage.
 
@@ -238,22 +255,6 @@ Operations that could invalidate or structurally modify a borrowed block are rej
 const encoded = memory.dump(handler);
 const restoredHandler = memory.load(encoded);
 ```
-
-## Data-ingestion adapters
-
-`loadData(adapter)` delegates synchronous ingestion to an adapter with a `load(allocator)` method. The adapter receives the current Balloc instance, performs its allocations through the public API, and its return value is passed through unchanged.
-
-```js
-const handler = memory.loadData({
-    load(allocator) {
-        const block = allocator.alloc(4, "8u");
-        allocator.put(block, new Uint8Array([255, 0, 0, 255]));
-        return block;
-    }
-});
-```
-
-Balloc does not manage adapter transactions. If an adapter creates multiple blocks and a later operation fails, cleanup of those allocations is the adapter's responsibility.
 
 ## API reference
 
