@@ -260,6 +260,14 @@ const restoredHandler = memory.load(encoded);
 
 The TypeScript declarations are available at [`types/en/balloc.d.mts`](./types/en/balloc.d.mts). The implementation is available at [`src/en/balloc.mjs`](./src/en/balloc.mjs).
 
+## Donations / Support
+
+If you like this project and want to support its development:
+
+| Pix QR Code | Copy-and-Paste / Random Key |
+| :---: | :--- |
+| ![Pix QR Code](https://raw.githubusercontent.com/AugustoVasques75/balloc/main/packages/balloc/img/pix.png) | **Random Key:** `e87d773a-0b97-4410-8fc3-f7ec04cce6a2` |
+
 ## License
 
 [MIT](./LICENSE)
