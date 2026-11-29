@@ -39,61 +39,8 @@ const BUCKET_MAPPING = Object.freeze({
  * @typedef {'8u'|'16u'|'32u'|'64u'|'8i'|'16i'|'32i'|'64i'|'16f'|'32f'|'64f'} BucketType
  */
 
-/**
- * Constante legada de detecção de endianness.
- *
- * Não é utilizada pela implementação atual, que mantém cada bloco em
- * uma TypedArray própria.
- *
- * @deprecated
- */
-const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
 
-/**
- * Layout legado de header de metadados.
- *
- * A implementação atual não cria headers nem utiliza este formato;
- * cada bloco mantém seus metadados no objeto armazenado em bus.
- *
- * @deprecated
- */
-const HEADER_SIZE = 16 >>> 0;
-const ADDRESS_OFFSET = 0 >>> 0;
-const OCCUPIED_OFFSET = 4 >>> 0;
-const CAPACITY_OFFSET = 8 >>> 0;
-const COOKIE_OFFSET = 9 >>> 0;
-const FLAGS_OFFSET = 10 >>> 0;
-
-/**
- * Flag legada de empréstimo de view.
- *
- * O estado atual é mantido na propriedade borrowed de cada bloco,
- * não em um campo de flags de header.
- *
- * @deprecated
- */
-const VIEW_LOCK = 1 >>> 0;
-
-
-const ROTATE_32BITS = 4294967296;
-const CLAMP_11BITS = 0x7FF >>> 0;
-
-/**
- * Tipo legado para os metadados do modelo anterior de handles e headers.
- *
- * Não representa a estrutura dos blocos na implementação atual.
- *
- * @typedef {Object} Metadata
- * @property {number} byteCapacity Capacidade legada em bytes.
- * @property {number} capacityExponent Expoente legado da capacidade.
- * @property {number} dataAddress Endereço legado no dataBus.
- * @property {number} generation Geração legada do handler.
- * @property {number} headerAddress Endereço legado do header.
- * @property {number} occupied Quantidade de elementos ocupados.
- * @property {number} borrowed Estado legado de empréstimo.
- * @deprecated
- */
 
 /**
  * Verifica se um valor é uma instância de TypedArray.
@@ -284,70 +231,14 @@ export default class Balloc {
     }
     // ========== RECICLAGEM ==========
 
-    /**
-     * Método obsoleto sem implementação.
-     *
-     * Permanece na classe por compatibilidade com a API anterior. Não registra
-     * regiões livres nem altera o estado do alocador.
-     *
-     * @param {number} capacity Parâmetro legado, sem efeito.
-     * @param {number} address Parâmetro legado, sem efeito.
-     * @returns {undefined}
-     * @deprecated
-     */
-    recyclePush(capacity, address) {
-    }
 
-    /**
-     * Método obsoleto sem implementação.
-     *
-     * Não consulta nem remove regiões de uma lista de reciclagem.
-     *
-     * @param {number} capacity Parâmetro legado, sem efeito.
-     * @returns {undefined}
-     * @deprecated
-     */
-    recyclePop(capacity) {
-    }
 
     // ========== COLETA DE LIXO ==========
 
-    /**
-     * Método obsoleto sem implementação.
-     *
-     * Não compacta memória nem altera os blocos alocados nesta versão.
-     *
-     * @returns {undefined}
-     * @deprecated
-     */
-    gc() {
-    }
+ 
 
     // ========== ESCALONAGEM ==========
 
-    /**
-     * Método interno obsoleto sem implementação.
-     *
-     * Não expande buffers nem modifica o armazenamento dos blocos.
-     *
-     * @returns {undefined}
-     * @private
-     * @deprecated
-     */
-    grow() {
-    }
-
-    /**
-     * Método interno obsoleto sem implementação.
-     *
-     * Não expande estruturas de metadados nesta versão.
-     *
-     * @returns {undefined}
-     * @private
-     * @deprecated
-     */
-    headerGrow() {
-    }
 
     // ========== OPERAÇÕES DE STACK ==========
 
@@ -1176,112 +1067,5 @@ export default class Balloc {
 
     // ============= UTILITÁRIOS ==============
 
-    /**
-     * Método interno obsoleto sem implementação.
-     *
-     * Não verifica o estado de empréstimo de nenhum bloco.
-     *
-     * @param {number} headerAddress Parâmetro legado, sem efeito.
-     * @returns {undefined}
-     * @private
-     * @deprecated
-     */
-    assertNotBorrowed(headerAddress) {
-    }
-
-    /**
-     * Método interno obsoleto sem implementação.
-     *
-     * Não verifica a existência de views emprestadas.
-     *
-     * @returns {undefined}
-     * @private
-     * @deprecated
-     */
-    assertNoActiveViews() {
-    }
-
-    /**
-     * Método interno obsoleto sem implementação.
-     *
-     * Não decodifica handlers nem preenche o objeto de saída.
-     *
-     * @param {number} handler Parâmetro legado, sem efeito.
-     * @param {Metadata} out Parâmetro legado, sem efeito.
-     * @returns {undefined}
-     * @private
-     * @deprecated
-     */
-    extractMetadata(handler, out) {
-    }
-
-    /**
-     * Método interno obsoleto sem implementação.
-     *
-     * Não calcula cookies de validação.
-     *
-     * @param {number} addr Parâmetro legado, sem efeito.
-     * @param {number} gen Parâmetro legado, sem efeito.
-     * @returns {undefined}
-     * @private
-     * @deprecated
-     */
-    bakeCookie(addr, gen) {
-    }
-
-    /**
-     * Método obsoleto sem implementação.
-     *
-     * Não existe lista de regiões recicláveis nesta implementação.
-     *
-     * @returns {undefined}
-     * @deprecated
-     */
-    recycleCount() {
-     }
-
-    /**
-     * Propriedade obsoleta sem implementação.
-     *
-     * Não calcula bytes recicláveis nesta implementação.
-     *
-     * @returns {undefined}
-     * @deprecated
-     */
-    get recycleBytes() {
-    }
-
-    /**
-     * Propriedade obsoleta sem implementação.
-     *
-     * Não calcula bytes alocados nesta implementação.
-     *
-     * @returns {undefined}
-     * @deprecated
-     */
-    get allocatedBytes() {
-    }
-
-    /**
-     * Propriedade obsoleta sem implementação.
-     *
-     * Não calcula bytes não alocados nesta implementação.
-     *
-     * @returns {undefined}
-     * @deprecated
-     */
-    get unallocatedBytes() {
-    }
-
-    /**
-     * Propriedade obsoleta sem implementação.
-     *
-     * Não calcula uma razão de fragmentação nesta implementação.
-     *
-     * @returns {undefined}
-     * @deprecated
-     */
-    get fragmentationRatio() {
-    }
 
 }
