@@ -44,7 +44,7 @@ const memory = new Balloc(maxSize, defaultBucketType);
 
 | Argument | 1.x meaning | 2.0.0 meaning |
 |---|---|---|
-| First | Initial `dataBus` capacity in bytes; default `65535`. | Upper bound used to validate allocation sizes; default `0x80000000`. |
+| First | Initial `dataBus` capacity in bytes; default `65535`. | Upper bound used to validate allocation capacities in elements; default `0x80000000`. |
 | Second | Required allocator-wide element type; default `"32u"`. | Optional default element type; default `null`. When null, each `alloc()` call defaults to `"32u"`. |
 | Third | Initial `controlBus` capacity in bytes; default `1024`. | Removed. |
 
