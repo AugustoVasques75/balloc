@@ -76,7 +76,7 @@
         Level: <span id="level">1</span> | Lines: <span id="lines">0</span> | ← → (Move) | ↑ (Rotate) | ↓ (Quicken) | Space (Hasten) | C (Retain)
     </div>
 
-    <script src="../../src/pt/balloc.js"></script>
+    <script src="../../src/en/balloc.js"></script>
     <script>
         const COLS = 10;
         const ROWS = 20;
@@ -158,14 +158,14 @@
             }, 300);
         }
 
-        const memory8u = new Balloc(COLS * ROWS + 1344, "8u");
+        const memory8u = new Balloc(COLS * ROWS + 1, "8u");
         const grid = memory8u.alloc(COLS * ROWS);
         memory8u.fill(grid, 0, 0, COLS * ROWS);
 
-        const memory32u = new Balloc((13 + 8 + 21) * 32, "32u");
-        const memory64u = new Balloc(1024, "64u");
+        const memory32u = new Balloc(8 * Uint32Array.BYTES_PER_ELEMENT + 1, "32u");
+        const memory64u = new Balloc(8 * BigUint64Array.BYTES_PER_ELEMENT + 1, "64u");
 
-        const COLORS = memory32u.alloc(8);
+        const COLORS = memory32u.alloc(8 * Uint32Array.BYTES_PER_ELEMENT);
         memory32u.push(COLORS, 0);
         memory32u.push(COLORS, 0x00f0f0); 
         memory32u.push(COLORS, 0x0000f0); 
@@ -175,7 +175,7 @@
         memory32u.push(COLORS, 0xa000f0); 
         memory32u.push(COLORS, 0xf00000); 
 
-        const POINTS = memory32u.alloc(5);
+        const POINTS = memory32u.alloc(5 * Uint32Array.BYTES_PER_ELEMENT);
         memory32u.push(POINTS, 0);
         memory32u.push(POINTS, 40); 
         memory32u.push(POINTS, 100);  
@@ -194,15 +194,15 @@
 
         let PIECES = Array(8);
         
-        const references = memory64u.alloc(8);
+        const references = memory64u.alloc(8 * BigUint64Array.BYTES_PER_ELEMENT);
         memory64u.push(references, 0n); 
-        memory64u.push(references, PIECES[1] = BigInt(memory64u.alloc(memory8u.get(order, 1)))); 
-        memory64u.push(references, PIECES[2] = BigInt(memory64u.alloc(memory8u.get(order, 2)))); 
-        memory64u.push(references, PIECES[3] = BigInt(memory64u.alloc(memory8u.get(order, 3)))); 
-        memory64u.push(references, PIECES[4] = BigInt(memory64u.alloc(memory8u.get(order, 4)))); 
-        memory64u.push(references, PIECES[5] = BigInt(memory64u.alloc(memory8u.get(order, 5)))); 
-        memory64u.push(references, PIECES[6] = BigInt(memory64u.alloc(memory8u.get(order, 6)))); 
-        memory64u.push(references, PIECES[7] = BigInt(memory64u.alloc(memory8u.get(order, 7)))); 
+        memory64u.push(references, PIECES[1] = BigInt(memory64u.alloc(memory8u.get(order, 1) * BigUint64Array.BYTES_PER_ELEMENT))); 
+        memory64u.push(references, PIECES[2] = BigInt(memory64u.alloc(memory8u.get(order, 2) * BigUint64Array.BYTES_PER_ELEMENT))); 
+        memory64u.push(references, PIECES[3] = BigInt(memory64u.alloc(memory8u.get(order, 3) * BigUint64Array.BYTES_PER_ELEMENT))); 
+        memory64u.push(references, PIECES[4] = BigInt(memory64u.alloc(memory8u.get(order, 4) * BigUint64Array.BYTES_PER_ELEMENT))); 
+        memory64u.push(references, PIECES[5] = BigInt(memory64u.alloc(memory8u.get(order, 5) * BigUint64Array.BYTES_PER_ELEMENT))); 
+        memory64u.push(references, PIECES[6] = BigInt(memory64u.alloc(memory8u.get(order, 6) * BigUint64Array.BYTES_PER_ELEMENT))); 
+        memory64u.push(references, PIECES[7] = BigInt(memory64u.alloc(memory8u.get(order, 7) * BigUint64Array.BYTES_PER_ELEMENT))); 
 
         for(let i = 1; i < 8; i++) {
             memory64u.fill(Number(PIECES[i]), 0n, 0);
