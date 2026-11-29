@@ -247,7 +247,7 @@ Operations that could invalidate or structurally modify a borrowed block are rej
 
 ## Serialization
 
-`dump(handler)` serializes a block into a CBOR version 2 envelope using `cbor-x`. The envelope stores the bucket type, capacity, occupancy, and occupied payload.
+`dump(handler)` serializes a block into a CBOR version 2 envelope. The envelope stores the bucket type, capacity, occupancy, and occupied payload.
 
 `load(serialized)` accepts an `ArrayBuffer` or `Uint8Array`, validates the envelope, and creates a new block. If the allocator was constructed with a fixed `bucketSize`, the serialized block must use the same type.
 
