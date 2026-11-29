@@ -1,20 +1,20 @@
 import { encode, decode } from 'cbor-x';
 
 /**
- * Flag indicando valor inválido ou desconhecido.
+ * Flag indicating an invalid or unknown value.
  */
 const UNKNOWN = 0xFFFFFFFF >>> 0;
 
 /**
- * Mapeia identificadores de bucket para o construtor de TypedArray e
- * a largura do elemento em bits.
+ * Maps bucket identifiers to the TypedArray constructor and
+ * the element width in bits.
  *
- * Inteiros aceitam larguras de 8, 16, 32 e 64 bits; ponto flutuante
- * aceita 16, 32 e 64 bits. Os sufixos são u (inteiro não sinalizado),
- * i (inteiro sinalizado) e f (ponto flutuante).
+ * Integers support 8-, 16-, 32-, and 64-bit widths; floating-point values
+ * support 16, 32, and 64 bits. The suffixes are u (unsigned integer),
+ * i (signed integer), and f (floating-point).
  *
- * O identificador segue o formato [largura][tipo], por exemplo, 32u,
- * 64i ou 32f.
+ * The identifier follows the [width][type] format, for example, 32u,
+ * 64i or 32f.
  */
 const BUCKET_MAPPING = Object.freeze({
     "8u": { type: "Uint8", bits: 8 },
@@ -31,10 +31,10 @@ const BUCKET_MAPPING = Object.freeze({
 });
 
 /**
- * Tipos de bucket suportados pelo alocador:
- * - Inteiros não sinalizados: '8u', '16u', '32u', '64u'
- * - Inteiros sinalizados: '8i', '16i', '32i', '64i'
- * - Ponto flutuante: '16f', '32f', '64f'
+ * Bucket types supported by the allocator:
+ * - Unsigned integers: '8u', '16u', '32u', '64u'
+ * - Signed integers: '8i', '16i', '32i', '64i'
+ * - Floating-point: '16f', '32f', '64f'
  *
  * @typedef {'8u'|'16u'|'32u'|'64u'|'8i'|'16i'|'32i'|'64i'|'16f'|'32f'|'64f'} BucketType
  */
@@ -43,46 +43,46 @@ const BUCKET_MAPPING = Object.freeze({
 
 
 /**
- * Verifica se um valor é uma instância de TypedArray.
+ * Checks whether a value is a TypedArray instance.
  * 
- * @param {any} val - Valor a ser testado.
- * @returns {boolean} `true` se o valor for um TypedArray, caso contrário `false`.
+ * @param {any} val - Value to test.
+ * @returns {boolean} `true` if the value is a TypedArray; otherwise `false`.
  */
 const isTypedArray = (val) => ArrayBuffer.isView(val) && !(val instanceof DataView);
 
 /**
- * Contrato de um adaptador síncrono para ingestão de dados.
+ * Contract for a synchronous data-ingestion adapter.
  *
- * O adaptador recebe a instância do Balloc e utiliza sua API pública para
- * armazenar os dados, retornando o handler que identifica o bloco principal.
+ * The adapter receives the Balloc instance and uses its public API to
+ * store the data, returning the handler identifying the main block.
  *
  * @typedef {Object} FormatAdapter
- * @property {(allocator: Balloc) => *} load - Carrega os dados no alocador
- * e retorna o resultado da operação. O Balloc repassa esse valor sem validá-lo.
+ * @property {(allocator: Balloc) => *} load - Loads the data into the allocator
+ * and returns the operation result. Balloc passes this value through without validating it.
  */
 
 /**
- * Alocador de blocos de memória com handlers monotônicos e views tipadas.
+ * Memory block allocator with monotonic handles and typed views.
  *
- * Cada alocação possui um ArrayBuffer próprio; a instância mantém os blocos
- * em um registro indexado por handler e acompanha a ocupação de cada bloco.
+ * Each allocation has its own ArrayBuffer; the instance keeps the blocks
+ * in a handler-indexed registry and tracks each block's occupancy.
  */
 export default class Balloc {
 
     /**
-     * Cria uma instância do alocador.
+     * Creates an allocator instance.
      *
-     * Inicializa o limite usado para validar solicitações de alocação,
-     * o tipo de bucket padrão opcional e as estruturas que associam
-     * handlers aos blocos. Cada bloco recebe seu próprio ArrayBuffer
-     * quando alloc() é chamado.
+     * Initializes the limit used to validate allocation requests,
+     * the optional default bucket type, and the structures that associate
+     * handles with blocks. Each block receives its own ArrayBuffer
+     * when alloc() is called.
      *
-     * @param {number|null} [size=0x80000000] Limite usado na validação
-     * do tamanho solicitado por alloc(). Deve ser um inteiro seguro
-     * entre 2 e 0x80000000.
-     * @param {BucketType|null} [bucketSize=null] Tipo de bucket padrão.
-     * Quando definido, prevalece sobre bucketType em alloc().
-     * @throws {RangeError} Se size ou bucketSize forem inválidos.
+     * @param {number|null} [size=0x80000000] Limit used to validate
+     * the size requested by alloc(). Must be a safe integer
+     * between 2 and 0x80000000.
+     * @param {BucketType|null} [bucketSize=null] Default bucket type.
+     * When set, it takes precedence over bucketType in alloc().
+     * @throws {RangeError} If size or bucketSize is invalid.
      */
     constructor(size = null, bucketSize = null) {
         size = size ?? 0x80000000;
@@ -100,21 +100,21 @@ export default class Balloc {
 
 
     /**
-     * Aloca um bloco de memória e retorna seu handler.
+     * Allocates a memory block and returns its handle.
      *
-     * size define o tamanho do ArrayBuffer em bytes. A view tipada é
-     * selecionada por bucketType e contém a quantidade de elementos
-     * compatível com esse tamanho de buffer. Se a instância tiver
-     * bucketSize definido, ele prevalece sobre bucketType.
+     * size specifies the ArrayBuffer size in bytes. The typed view is
+     * selected by bucketType and contains the number of elements
+     * that fit this buffer size. If the instance has
+     * bucketSize set, it takes precedence over bucketType.
      *
-     * Cada alocação recebe um handler monotônico, nunca reutilizado. O espaço
-     * de identificadores é limitado a 32 bits sem sinal.
+     * Each allocation receives a monotonic handle that is never reused. The identifier
+     * space is limited to 32 unsigned bits.
      *
-     * @param {number} [size=16] Tamanho do ArrayBuffer em bytes. Deve ser
-     * inteiro seguro, maior ou igual a 2 e menor que maxByteSize.
-     * @param {BucketType} [bucketType="32u"] Tipo da view tipada.
-     * @returns {number} Handler do bloco alocado.
-     * @throws {RangeError} Se o tipo de bucket ou o tamanho forem inválidos.
+     * @param {number} [size=16] ArrayBuffer size in bytes. Must be
+     * a safe integer greater than or equal to 2 and less than maxByteSize.
+     * @param {BucketType} [bucketType="32u"] Typed view type.
+     * @returns {number} Handle of the allocated block.
+     * @throws {RangeError} If the bucket type or size is invalid.
      */
     alloc(size = 16, bucketType = "32u") {
         bucketType = this.bucketSize ?? bucketType;
@@ -139,19 +139,19 @@ export default class Balloc {
     }
 
     /**
-     * Substitui o armazenamento de um bloco por um buffer de maior capacidade.
+     * Replaces a block's storage with a buffer of greater capacity.
      *
-     * newSize é expresso em elementos. Se omitido ou null, a capacidade
-     * dobra; o resultado é limitado pelo maxByteSize, convertido para
-     * elementos conforme BYTES_PER_ELEMENT. Os elementos ocupados são
-     * copiados para o novo buffer.
+     * newSize is expressed in elements. If omitted or null, the capacity
+     * doubles; the result is capped by maxByteSize converted to
+     * elements according to BYTES_PER_ELEMENT. The occupied elements are
+     * copied to the new buffer.
      *
-     * @param {number} handler Handler do bloco.
-     * @param {number|null} [newSize=null] Nova capacidade em elementos.
+     * @param {number} handler Block handle.
+     * @param {number|null} [newSize=null] New capacity in elements.
      * @returns {void}
-     * @throws {Error} Se o handler não existir ou o bloco estiver emprestado.
-     * @throws {RangeError} Se a nova capacidade não for um inteiro seguro
-     * maior que a capacidade atual.
+     * @throws {Error} If the handle does not exist or the block is borrowed.
+     * @throws {RangeError} If the new capacity is not a safe integer
+     * greater than the current capacity.
      */
     realloc(handler, newSize = null) {
         if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
@@ -176,19 +176,19 @@ export default class Balloc {
     }
 
     /**
-     * Reduz a capacidade do bloco para uma quantidade calculada a partir
-     * de sua ocupação.
+     * Reduces the block capacity to an amount calculated from
+     * its occupancy.
      *
-     * A nova capacidade é a menor potência de dois que comporta os elementos
-     * ocupados, com mínimo de dois elementos. O método cria um novo ArrayBuffer
-     * e copia os elementos ocupados. Se a capacidade calculada não for menor
-     * que a atual, lança RangeError. Não há reciclagem de regiões nem
-     * compactação de heap.
+     * The new capacity is the smallest power of two that can hold the occupied
+     * elements, with a minimum of two elements. The method creates a new ArrayBuffer
+     * and copies the occupied elements. If the calculated capacity is not smaller
+     * than the current capacity, a RangeError is thrown. No region recycling or
+     * heap compaction is performed.
      *
-     * @param {number} handler Handler do bloco.
+     * @param {number} handler Block handle.
      * @returns {void}
-     * @throws {Error} Se o handler não existir ou o bloco estiver emprestado.
-     * @throws {RangeError} Se a capacidade calculada não for menor que a atual.
+     * @throws {Error} If the handle does not exist or the block is borrowed.
+     * @throws {RangeError} If the calculated capacity is not smaller than the current capacity.
      */
     shrink(handler) {
         if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
@@ -212,14 +212,14 @@ export default class Balloc {
     }
 
 /**
-     * Libera um bloco e invalida permanentemente seu handler.
+     * Frees a block and permanently invalidates its handle.
      *
-     * Remove a entrada de bus. Handlers não são reutilizados. Não há
-     * coalescência ou reciclagem de regiões de um heap compartilhado.
+     * Removes the entry from bus. Handles are not reused. There is no
+     * coalescing or recycling of regions in a shared heap.
      *
-     * @param {number} handler Handler do bloco a liberar.
+     * @param {number} handler Handle of the block to free.
      * @returns {void}
-     * @throws {Error} Se o handler não existir ou o bloco estiver emprestado.
+     * @throws {Error} If the handle does not exist or the block is borrowed.
      */
     free(handler) {
         if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
@@ -229,31 +229,31 @@ export default class Balloc {
 
         delete this.bus[handler];
     }
-    // ========== RECICLAGEM ==========
+    // ========== RECYCLING ==========
 
 
 
-    // ========== COLETA DE LIXO ==========
+    // ========== GARBAGE COLLECTION ==========
 
  
 
-    // ========== ESCALONAGEM ==========
+    // ========== SCHEDULING ==========
 
 
-    // ========== OPERAÇÕES DE STACK ==========
+    // ========== STACK OPERATIONS ==========
 
     /**
-     * Adiciona um elemento ao final da sequência ocupada pelo bloco.
+     * Adds an element to the end of the block's occupied sequence.
      *
-     * O elemento é gravado na primeira posição livre após o último elemento
-     * ocupado. A ocupação do bloco é incrementada somente quando existe espaço
-     * disponível em sua capacidade.
+     * The element is written to the first free position after the last occupied
+     * element. The block's occupancy is incremented only when space is available
+     * within its capacity.
      *
-     * @param {number} handler - Handler do bloco.
-     * @param {number} value - Valor a ser inserido.
+     * @param {number} handler - Block handle.
+     * @param {number} value - Value to insert.
      * @returns {boolean} `true` se o valor foi inserido; `false` se o bloco
-     * já estiver sem espaço disponível.
-     * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco estiver emprestado por withView().
+     * if no space is available.
+     * @throws {Error} If the handle is invalid or corrupted, or the block is borrowed by withView().
      * 
      */
     push(handler, value) {
@@ -273,13 +273,13 @@ export default class Balloc {
     }
 
     /**
-     * Remove e retorna o último elemento ocupado. Se o bloco estiver vazio,
-     * retorna undefined sem alterar a ocupação.
+     * Removes and returns the last occupied element. If the block is empty,
+     * returns undefined without changing its occupancy.
      *
-     * @param {number} handler Handler do bloco.
-     * @returns {number|bigint|undefined} Valor encontrado no índice anterior
-     * à redução da ocupação.
-     * @throws {Error} Se o handler não existir ou o bloco estiver emprestado.
+     * @param {number} handler Block handle.
+     * @returns {number|bigint|undefined} Value at the index immediately before
+     * the occupancy is decremented.
+     * @throws {Error} If the handle does not exist or the block is borrowed.
      */
     pop(handler) {
         if (!Object.hasOwn(this.bus, handler)) {
@@ -297,12 +297,12 @@ export default class Balloc {
     }
 
     /**
-     * Retorna o último elemento ocupado sem removê-lo.
+     * Returns the last occupied element without removing it.
      *
-     * @param {number} handler - Handler do bloco.
-     * @returns {number|undefined} Último valor ocupado ou `undefined` se o
-     * bloco estiver vazio.
-     * @throws {Error} Se o handler não existir ou o bloco estiver emprestado.
+     * @param {number} handler - Block handle.
+     * @returns {number|undefined} Last occupied value, or `undefined` if the
+     * block is empty.
+     * @throws {Error} If the handle does not exist or the block is borrowed.
      */
     peek(handler) {
         if (!Object.hasOwn(this.bus, handler)) {
@@ -318,19 +318,19 @@ export default class Balloc {
         return pack.dataBus[pack.occupied - 1];
     }
 
-    // ========== OPERAÇÕES DE QUEUE ==========
+    // ========== QUEUE OPERATIONS ==========
 
     /**
-     * Desloca os elementos ocupados uma posição em direção ao fim do bloco.
+     * Shifts the occupied elements one position toward the end of the block.
      *
-     * Executa copyWithin(1, 0, occupied) sobre a view tipada. O argumento
-     * value não é utilizado, a ocupação não é alterada e o método retorna
-     * a própria view tipada.
+     * Runs copyWithin(1, 0, occupied) on the typed view. The
+     * value argument is not used, occupancy is not changed, and the method returns
+     * the typed view itself.
      *
-     * @param {number} handler Handler do bloco.
-     * @param {number} value Parâmetro atualmente não utilizado.
-     * @returns {TypedArray} View tipada do bloco.
-     * @throws {Error} Se o handler não existir ou o bloco estiver emprestado.
+     * @param {number} handler Block handle.
+     * @param {number} value Currently unused parameter.
+     * @returns {TypedArray} Typed view of the block.
+     * @throws {Error} If the handle does not exist or the block is borrowed.
      */
     nudge(handler, value) {
         if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
@@ -346,14 +346,14 @@ export default class Balloc {
     }
 
     /**
-     * Retorna o valor do primeiro slot e desloca os elementos ocupados
-     * restantes uma posição em direção ao início do bloco.
+     * Returns the value in the first slot and shifts the remaining occupied
+     * elements one position toward the beginning of the block.
      *
-     * A implementação não decrementa a ocupação após o deslocamento.
+     * The implementation does not decrement occupancy after shifting.
      *
-     * @param {number} handler Handler do bloco.
-     * @returns {number|bigint|undefined} Valor armazenado no primeiro slot.
-     * @throws {Error} Se o handler não existir ou o bloco estiver emprestado.
+     * @param {number} handler Block handle.
+     * @returns {number|bigint|undefined} Value stored in the first slot.
+     * @throws {Error} If the handle does not exist or the block is borrowed.
      */
     pull(handler) {
         if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
@@ -369,13 +369,13 @@ export default class Balloc {
     }
 
     /**
-     * Retorna o valor armazenado no primeiro slot do bloco.
+     * Returns the value stored in the block's first slot.
      *
-     * A leitura não altera a ocupação. O método não verifica a flag borrowed.
+     * Reading does not change occupancy. The method does not check the borrowed flag.
      *
-     * @param {number} handler Handler do bloco.
-     * @returns {number|bigint|undefined} Valor do primeiro slot.
-     * @throws {Error} Se o handler não existir.
+     * @param {number} handler Block handle.
+     * @returns {number|bigint|undefined} Value in the first slot.
+     * @throws {Error} If the handle does not exist.
      */
     head(handler) {
         if (!Object.hasOwn(this.bus, handler)) {
@@ -385,19 +385,19 @@ export default class Balloc {
         return this.bus[handler].dataBus[0];
     }
 
-    // ========== ACESSO ALEATÓRIO ==========
+    // ========== RANDOM ACCESS ==========
 
     /**
-     * Verifica se um valor está presente entre os elementos ocupados do bloco.
+     * Checks whether a value is present among the block's occupied elements.
      *
-     * A busca é realizada diretamente sobre a `TypedArray` auxiliar e considera
-     * somente o intervalo atualmente ocupado, não toda a capacidade física
-     * reservada.
+     * The search is performed directly on the auxiliary `TypedArray` and considers
+     * only the currently occupied range, not the entire physical capacity
+     * reserved.
      *
-     * @param {number} handler - Handler do bloco.
-     * @param {number} value - Valor a ser procurado.
-     * @returns {boolean} `true` se `value` estiver presente entre os elementos
-     * ocupados; caso contrário, `false`.
+     * @param {number} handler - Block handle.
+     * @param {number} value - Value to search for.
+     * @returns {boolean} `true` if `value` is present among the
+     * occupied elements; otherwise, `false`.
      * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     has(handler, value) {
@@ -410,14 +410,14 @@ export default class Balloc {
     }
 
     /**
-     * Localiza a primeira ocorrência de um elemento na sequência ocupada do bloco.
+     * Finds the first occurrence of an element in the block's occupied sequence.
      *
      *
-     * @param {number} handler - Handler do bloco.
-     * @param {number|bigint} searchElement - Elemento a ser localizado.
-     * @param {number} [fromIndex=0] - Índice a partir do qual a busca será iniciada.
-     * @returns {number} Índice da primeira ocorrência ou `-1` se o
-     * elemento não for encontrado ou se o bloco estiver vazio.
+     * @param {number} handler - Block handle.
+     * @param {number|bigint} searchElement - Element to find.
+     * @param {number} [fromIndex=0] - Index from which the search starts.
+     * @returns {number} Index of the first occurrence, or `-1` if the
+     * elemento não for encontrado ou se o block is empty.
      * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     indexOf(handler, searchElement, fromIndex = 0) {
@@ -430,15 +430,15 @@ export default class Balloc {
     }
 
     /**
-     * Localiza a última ocorrência de um elemento na sequência ocupada do bloco.
+     * Finds the last occurrence of an element in the block's occupied sequence.
      *
-     * Por padrão, a busca começa no último elemento ocupado.
+     * By default, the search starts at the last occupied element.
      *
-     * @param {number} handler - Handler do bloco.
-     * @param {number|bigint} searchElement - Elemento a ser localizado.
-     * @param {number} [fromIndex=-1] - Índice a partir do qual a busca será iniciada.
-     * @returns {number} Índice da última ocorrência ou `-1` se o
-     * elemento não for encontrado ou se o bloco estiver vazio.
+     * @param {number} handler - Block handle.
+     * @param {number|bigint} searchElement - Element to find.
+     * @param {number} [fromIndex=-1] - Index from which the search starts.
+     * @returns {number} Index of the last occurrence, or `-1` if the
+     * elemento não for encontrado ou se o block is empty.
      * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     lastIndexOf(handler, searchElement, fromIndex = -1) {
@@ -452,15 +452,15 @@ export default class Balloc {
 
 
     /**
-    * Retorna o elemento ocupado em um índice baseado em zero.
+    * Returns the occupied element at a zero-based index.
     *
-    * Índices fora do intervalo `[0, occupied)` não são considerados erro e
-    * resultam em `undefined`.
+    * Indices outside the `[0, occupied)` range are not considered errors and
+    * result in `undefined`.
     *
-    * @param {number} handler - Handler do bloco.
-    * @param {number} index - Índice baseado em zero do elemento.
-    * @returns {number|undefined} Valor armazenado no índice ou `undefined` se
-    * o índice estiver fora da região ocupada.
+    * @param {number} handler - Block handle.
+    * @param {number} index - Zero-based index of the element.
+    * @returns {number|undefined} Value stored at the index, or `undefined` if
+    * the index is outside the occupied region.
     * @throws {Error} Se o handler for inválido ou estiver corrompido.
     */
     get(handler, index) {
@@ -476,17 +476,17 @@ export default class Balloc {
     }
 
     /**
-     * Substitui o valor armazenado em um índice ocupado.
+     * Replaces the value stored at an occupied index.
      *
-     * A operação não altera a ocupação do bloco. Índices fora do intervalo
-     * `[0, occupied)` são ignorados e resultam em `false`.
+     * The operation does not change block occupancy. Indices outside the
+     * `[0, occupied)` range are ignored and result in `false`.
      *
-     * @param {number} handler - Handler do bloco.
-     * @param {number} index - Índice baseado em zero do elemento.
-     * @param {number} value - Novo valor.
+     * @param {number} handler - Block handle.
+     * @param {number} index - Zero-based index of the element.
+     * @param {number} value - New value.
      * @returns {boolean} `true` se o valor foi gravado; `false` se o índice
-     * estiver fora da região ocupada.
-     * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco estiver emprestado por withView().
+     * is outside the occupied region.
+     * @throws {Error} If the handle is invalid or corrupted, or the block is borrowed by withView().
      */
     set(handler, index, value) {
         if (!Object.hasOwn(this.bus, handler)) {
@@ -505,20 +505,20 @@ export default class Balloc {
         return true;
     }
 
-    // ============= MISCELÂNEA ===============
+    // ============= MISCELLANEOUS ===============
 
     /**
-     * Zera a ocupação do bloco e preenche toda a sua capacidade física com
-     * um mesmo valor.
+     * Resets the block's occupancy and fills its entire physical capacity with
+     * the same value.
      *
-     * O preenchimento abrange todos os slots disponíveis, não apenas os
-     * elementos atualmente ocupados. Após a operação, o bloco é considerado
-     * vazio independentemente do valor utilizado no preenchimento.
+     * Filling covers all available slots, not just the
+     * currently occupied elements. After the operation, the block is considered
+     * empty regardless of the value used to fill it.
      *
-     * @param {number} handler - Handler do bloco.
-     * @param {number} [value=0] - Valor utilizado para preencher todos os slots.
+     * @param {number} handler - Block handle.
+     * @param {number} [value=0] - Value used to fill all slots.
      * @returns {void}
-     * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco estiver emprestado por withView().
+     * @throws {Error} If the handle is invalid or corrupted, or the block is borrowed by withView().
      */
     clear(handler, value = 0) {
         if (!Object.hasOwn(this.bus, handler)) {
@@ -537,20 +537,20 @@ export default class Balloc {
 
 
     /**
-     * Preenche a view tipada usando os limites fornecidos.
+     * Fills the typed view using the supplied bounds.
      *
-     * A operação delega o preenchimento a TypedArray.prototype.fill().
-     * Como end tem valor padrão null e é passado explicitamente, ele é
-     * convertido para zero pela API nativa; portanto, a chamada padrão
-     * normalmente não preenche elementos. Independentemente do intervalo,
-     * a implementação define a ocupação como o comprimento total da view.
+     * The operation delegates filling to TypedArray.prototype.fill().
+     * Because end defaults to null and is passed explicitly, it is
+     * converted to zero by the native API; therefore, the default call
+     * normally fills no elements. Regardless of the range,
+     * the implementation sets occupancy to the view's total length.
      *
-     * @param {number} handler Handler do bloco.
+     * @param {number} handler Block handle.
      * @param {number|bigint} value Valor usado no preenchimento.
-     * @param {number} [start=0] Índice inicial.
-     * @param {number} [end=pack.dataBus.length] Índice final exclusivo.
+     * @param {number} [start=0] Starting index.
+     * @param {number} [end=pack.dataBus.length] Exclusive end index.
      * @returns {void}
-     * @throws {Error} Se o handler não existir ou o bloco estiver emprestado.
+     * @throws {Error} If the handle does not exist or the block is borrowed.
      */
     fill(handler, value, start = 0, end = undefined) {
         if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
@@ -568,16 +568,16 @@ export default class Balloc {
     }
 
     /**
-     * Preenche todos os slots físicos do bloco com um valor e marca toda a
-     * capacidade como ocupada.
+     * Fills all physical slots in the block with a value and marks the entire
+     * capacity as occupied.
      *
-     * Diferentemente de `clear()`, a operação resulta em um bloco totalmente
-     * ocupado.
+     * Unlike `clear()`, this operation results in a fully
+     * occupied block.
      *
-     * @param {number} handler - Handler do bloco.
+     * @param {number} handler - Block handle.
      * @param {number} value - Valor utilizado no preenchimento.
      * @returns {void}
-     * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco estiver emprestado por withView().
+     * @throws {Error} If the handle is invalid or corrupted, or the block is borrowed by withView().
      */
     fillAll(handler, value) {
         if (!Object.hasOwn(this.bus, handler)) {
@@ -595,22 +595,22 @@ export default class Balloc {
     }
 
     /**
-     * Copia os elementos de uma `Array` ou `TypedArray` para o início do bloco.
+     * Copies elements from an `Array` or `TypedArray` to the beginning of the block.
      *
-     * A quantidade copiada é limitada pela capacidade do bloco. A ocupação é
-     * atualizada para o maior valor entre a ocupação anterior e a quantidade
-     * efetivamente copiada; portanto, uma chamada a `put()` não reduz a
-     * ocupação existente quando recebe uma sequência menor.
+     * The copied amount is limited by the block's capacity. Occupancy is
+     * updated to the greater of the previous occupancy and the amount
+     * actually copied; therefore, a call to `put()` does not reduce
+     * existing occupancy when given a shorter sequence.
      *
-     * Para `Array`, somente os primeiros elementos que couberem são copiados.
-     * Para `TypedArray`, é utilizado um subarray da origem sem cópia
-     * intermediária.
+     * For an `Array`, only the first elements that fit are copied.
+     * For a `TypedArray`, a subarray of the source is used without an
+     * intermediate copy.
      *
-     * @param {number} handler - Handler do bloco.
-     * @param {Array|TypedArray} data - Sequência de valores a copiar.
+     * @param {number} handler - Block handle.
+     * @param {Array|TypedArray} data - Sequence of values to copy.
      * @returns {void}
-     * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco estiver emprestado por withView().
-     * @throws {TypeError} Se `data` não for uma `Array` nem uma `TypedArray`.
+     * @throws {Error} If the handle is invalid or corrupted, or the block is borrowed by withView().
+     * @throws {TypeError} If `data` is neither an `Array` nor a `TypedArray`.
      */
     put(handler, data) {
         if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
@@ -632,18 +632,18 @@ export default class Balloc {
     }
 
     /**
-    * Retorna uma cópia dos elementos atualmente ocupados pelo bloco.
+    * Returns a copy of the elements currently occupied by the block.
     *
-    * O resultado é uma `TypedArray` do mesmo tipo configurado por
-    * `bucketSize`. A capacidade física não ocupada não é incluída no resultado.
+    * The result is a `TypedArray` of the same type configured by
+    * `bucketSize`. Unoccupied physical capacity is not included in the result.
     *
-    * A operação não expõe diretamente o armazenamento interno:
-    * `TypedArray.prototype.slice()` produz uma cópia com armazenamento
-    * independente.
+    * The operation does not expose the internal storage directly:
+    * `TypedArray.prototype.slice()` produces a copy with independent
+    * storage.
     *
-    * @param {number} handler - Handler do bloco.
-    * @returns {TypedArray} Cópia dos elementos ocupados pelo bloco. Quando
-    * o bloco está vazio, retorna uma `TypedArray` vazia do tipo configurado.
+    * @param {number} handler - Block handle.
+    * @returns {TypedArray} Copy of the elements occupied by the block. When
+    * the block is empty, returns an empty `TypedArray` of the configured type.
     * @throws {Error} Se o handler for inválido ou estiver corrompido.
     */
     pick(handler) {
@@ -654,22 +654,22 @@ export default class Balloc {
     }
 
 /**
-     * Executa um callback síncrono com subviews diretas de um ou mais blocos.
+     * Executes a synchronous callback with direct subviews of one or more blocks.
      *
-     * Os argumentos contêm um ou mais handlers, seguidos por uma função.
-     * Cada view cobre somente os elementos ocupados e compartilha o
-     * armazenamento do bloco. Os blocos são marcados como emprestados durante
-     * a execução e liberados em finally, inclusive se o callback lançar
-     * uma exceção. Handlers repetidos não são aceitos.
+     * The arguments contain one or more handles, followed by a function.
+     * Each view covers only the occupied elements and shares the block's
+     * storage. The blocks are marked as borrowed during
+     * execution and released in finally, even if the callback throws
+     * an exception. Duplicate handles are not allowed.
      *
-     * As views não devem ser retidas nem usadas após o retorno do callback.
+     * The views must not be retained or used after the callback returns.
      *
-     * @param {...(number|Function)} args Handlers seguidos pelo callback.
-     * @returns {*} Valor retornado pelo callback.
-     * @throws {TypeError} Se faltar handler ou callback, ou se o último
-     * argumento não for uma função.
-     * @throws {Error} Se algum handler não existir, estiver duplicado
-     * ou já estiver emprestado.
+     * @param {...(number|Function)} args Handles followed by the callback.
+     * @returns {*} Value returned by the callback.
+     * @throws {TypeError} If a handle or callback is missing, or if the last
+     * argument is not a function.
+     * @throws {Error} If any handle does not exist, is duplicated,
+     * or is already borrowed.
      */
     withView(...args) {
         if (args.length < 2) throw new TypeError("At least one handler and one callback are required");
@@ -703,17 +703,17 @@ export default class Balloc {
             for (let i = 0; i < acquired.length; i++) acquired[i].borrowed = false;
         }
     }
-    // ======== CAPACIDADE EM SLOTS ==========
+    // ======== CAPACITY IN SLOTS ==========
 
     /**
-     * Retorna a capacidade física do bloco em bytes.
+     * Returns the block's physical capacity in bytes.
      *
-     * A capacidade corresponde ao espaço reservado para todos os slots do
-     * bloco, independentemente de quantos elementos estejam atualmente
-     * ocupados.
+     * Capacity is the space reserved for all slots in the
+     * block, regardless of how many elements are currently
+     * occupied.
      *
-     * @param {number} handler - Handler do bloco.
-     * @returns {number} Capacidade física do bloco, em bytes.
+     * @param {number} handler - Block handle.
+     * @returns {number} Physical capacity of the block, in bytes.
      * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     byteSize(handler) {
@@ -722,10 +722,10 @@ export default class Balloc {
     }
 
     /**
-     * Retorna a quantidade de elementos atualmente ocupados no bloco.
+     * Returns the number of elements currently occupied in the block.
      *
-     * @param {number} handler - Handler do bloco.
-     * @returns {number} Número de elementos ocupados.
+     * @param {number} handler - Block handle.
+     * @returns {number} Número de elementos occupied.
      * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     occupied(handler) {
@@ -734,13 +734,13 @@ export default class Balloc {
     }
 
     /**
-     * Retorna a capacidade do bloco em número de elementos.
+     * Returns the block capacity as a number of elements.
      *
-     * O valor corresponde à quantidade total de slots fisicamente reservados,
-     * e não à quantidade atualmente ocupada.
+     * The value corresponds to the total number of physically reserved slots,
+     * not the number currently occupied.
      *
-     * @param {number} handler - Handler do bloco.
-     * @returns {number} Número total de slots disponíveis no bloco.
+     * @param {number} handler - Block handle.
+     * @returns {number} Total number of slots available in the block.
      * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     length(handler) {
@@ -749,14 +749,14 @@ export default class Balloc {
     }
 
     /**
-     * Verifica se o bloco de memória atingiu sua capacidade de alocação.
+     * Checks whether the memory block has reached its allocation capacity.
      *
-     * Um bloco é considerado cheio quando a quantidade de elementos ocupados
-     * é igual à sua capacidade total alocada, não restando posições disponíveis
-     * para armazenar novos elementos.
+     * A block is considered full when the number of occupied elements
+     * equals its total allocated capacity, leaving no available positions
+     * to store new elements.
      *
-     * @param {number} handler - Handler do bloco.
-     * @returns {boolean} `true` se o bloco estiver cheio; caso contrário, `false`.
+     * @param {number} handler - Block handle.
+     * @returns {boolean} `true` if the block is full; otherwise, `false`.
      * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     isFull(handler) {
@@ -765,22 +765,22 @@ export default class Balloc {
         return pack.occupied === pack.dataBus.length;
     }
 
-    // ==========Operações entre blocos=============
+    // ==========OPERATIONS BETWEEN BLOCKS=============
 
     /**
-     * Copia elementos ocupados de um bloco para o início de outro.
+     * Copies occupied elements from one block to the beginning of another.
      *
-     * A quantidade copiada é o mínimo entre a ocupação da origem, a capacidade
-     * do destino e slots. A cópia usa TypedArray.prototype.set(), convertendo
-     * os valores conforme o tipo da view de destino. A ocupação do destino
-     * passa a ser o maior valor entre a ocupação anterior e a quantidade
-     * copiada.
+     * The copied amount is the minimum of the source occupancy, destination
+     * capacity, and slots. The copy uses TypedArray.prototype.set(), converting
+     * values according to the destination view type. Destination occupancy
+     * becomes the greater of the previous occupancy and the number of
+     * copied elements.
      *
-     * @param {number} source Handler do bloco de origem.
-     * @param {number} destination Handler do bloco de destino.
-     * @param {number} [slots=UNKNOWN] Limite máximo de elementos a copiar.
-     * @returns {TypedArray} View tipada do bloco de destino.
-     * @throws {Error} Se algum handler não existir ou o destino estiver emprestado.
+     * @param {number} source Handle of the source block.
+     * @param {number} destination Handle of the destination block.
+     * @param {number} [slots=UNKNOWN] Maximum number of elements to copy.
+     * @returns {TypedArray} Typed view of the destination block.
+     * @throws {Error} If either handle does not exist or the destination is borrowed.
      */
     copy(source, destination, slots = UNKNOWN) {
         if (!Object.hasOwn(this.bus, source)) throw new Error("Invalid or corrupted handle");
@@ -801,27 +801,27 @@ export default class Balloc {
     }
 
     /**
-     * Copia uma região de elementos dentro do próprio bloco.
+     * Copies a region of elements within the same block.
      *
-     * Os índices são baseados em zero e seguem a semântica de
-     * `Array.prototype.copyWithin()`: `target` identifica a posição de destino,
-     * `start` a posição inicial da origem e `length` a quantidade máxima de
-     * elementos a copiar.
+     * Indices are zero-based and follow the semantics of
+     * `Array.prototype.copyWithin()`: `target` identifies the destination position,
+     * `start` the source starting position, and `length` the maximum number of
+     * elements to copy.
      *
-     * Índices negativos são interpretados a partir do fim da capacidade do
-     * bloco. Após essa normalização, os índices são limitados à capacidade
-     * física. A quantidade copiada também é limitada pelos elementos
-     * efetivamente ocupados e pelo espaço disponível a partir de `target`.
+     * Negative indices are interpreted relative to the end of the block's
+     * capacity. After normalization, the indices are clamped to the physical
+     * capacity. The copied amount is also limited by the elements
+     * actually occupied and by the space available from `target`.
      *
-     * A operação suporta regiões sobrepostas e pode aumentar a ocupação do
-     * bloco quando o intervalo de destino ultrapassar a ocupação atual.
+     * The operation supports overlapping regions and can increase the block's
+     * occupancy when the destination range extends beyond the current occupancy.
      *
-     * @param {number} handler - Handler do bloco.
-     * @param {number} target - Índice inicial do destino.
-     * @param {number} start - Índice inicial da origem.
-     * @param {number} length - Número máximo de elementos a copiar.
-     * @returns {Uint8Array} O `dataBus` após a operação.
-     * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco estiver emprestado por withView().
+     * @param {number} handler - Block handle.
+     * @param {number} target - Starting destination index.
+     * @param {number} start - Starting source index.
+     * @param {number} length - Número máximo de elements to copy.
+     * @returns {Uint8Array} The `dataBus` after the operation.
+     * @throws {Error} If the handle is invalid or corrupted, or the block is borrowed by withView().
      */
     copyWithin(handler, target, start, length) {
         if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
@@ -854,21 +854,21 @@ export default class Balloc {
     }
 
     /**
-     * Acrescenta os elementos ocupados de `source` ao final de `target`.
+     * Appends the occupied elements of `source` to the end of `target`.
      *
-     * A quantidade copiada é limitada pelo número de elementos ocupados na
-     * origem e pelo espaço livre restante na capacidade do destino.
+     * The copied amount is limited by the number of occupied elements in the
+     * source and by the remaining free space in the destination capacity.
      *
-     * A operação suporta `target` e `source` referenciando o mesmo bloco.
-     * Nesse caso, a cópia é realizada sobre a própria região do bloco e
-     * preserva a semântica de sobreposição de `copyWithin()`.
+     * The operation supports `target` and `source` referring to the same block.
+     * In this case, the copy is performed within the block itself and
+     * preserves the overlapping-region semantics of `copyWithin()`.
      *
-     * @param {number} target - Handler do bloco que receberá os elementos.
-     * @param {number} source - Handler do bloco cujos elementos serão
-     * acrescentados.
-     * @returns {number} Número de elementos efetivamente acrescentados.
-     * @throws {Error} Se os handlers forem inválidos, estiverem corrompidos
-     * ou o bloco de destino estiver emprestado por withView().
+     * @param {number} target - Handle of the block that will receive the elements.
+     * @param {number} source - Handle of the block whose elements will be
+     * appended.
+     * @returns {number} Número de elementos efetivamente appended.
+     * @throws {Error} If the handles are invalid or corrupted
+     * or the destination block is borrowed by withView().
      */
     append(target, source) {
         if (!Object.hasOwn(this.bus, target)) throw new Error("Invalid or corrupted handle");
@@ -893,18 +893,18 @@ export default class Balloc {
     }
 
     /**
-     * Cria uma cópia independente de um bloco.
+     * Creates an independent copy of a block.
      *
-     * O tamanho da view original é passado a alloc() como tamanho em bytes.
-     * Para tipos com mais de um byte por elemento, a capacidade resultante
-     * pode ser menor que a original; nesse caso, set() pode lançar RangeError
-     * ao tentar copiar a view inteira. Os elementos da view são copiados,
-     * inclusive os que estão fora da região ocupada.
+     * The original view size is passed to alloc() as a size in bytes.
+     * For types with more than one byte per element, the resulting capacity
+     * may be smaller than the original; in that case, set() may throw a RangeError
+     * when attempting to copy the entire view. The view's elements are copied,
+     * including those outside the occupied region.
      *
-     * O novo bloco recebe um handler próprio.
+     * The new block receives its own handle.
      *
-     * @param {number} handler - Handler do bloco a ser clonado.
-     * @returns {number} Handler do novo bloco.
+     * @param {number} handler - Handle of the block to clone.
+     * @returns {number} Handle of the new block.
      * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     clone(handler) {
@@ -921,17 +921,17 @@ export default class Balloc {
     }
 
     /**
-     * Troca os objetos de bloco associados a dois handlers.
+     * Swaps the block objects associated with two handles.
      *
-     * A operação troca as referências armazenadas em bus; não copia dados
-     * nem altera os handlers numéricos. Após a troca, cada handler aponta
-     * para o objeto de bloco anteriormente associado ao outro handler.
+     * The operation swaps the references stored in bus; it does not copy data
+     * or change the numeric handles. After the swap, each handle points
+     * to the block object previously associated with the other handle.
      *
-     * @param {number} source Primeiro handler.
-     * @param {number} target Segundo handler.
+     * @param {number} source First handle.
+     * @param {number} target Second handle.
      * @returns {void}
-     * @throws {Error} Se algum handler não existir ou qualquer bloco estiver
-     * emprestado.
+     * @throws {Error} If either handle does not exist or either block is
+     * borrowed.
      */
     swap(source, target) {
         if (!Object.hasOwn(this.bus, source)) throw new Error("Invalid or corrupted handle");
@@ -947,19 +947,19 @@ export default class Balloc {
     }
 
 
-    // ============= SERIALIZAÇÃO ==============
+    // ============= SERIALIZATION ==============
 
     /**
-     * Serializa um bloco em um envelope CBOR versão 2.
+     * Serializes a block into a CBOR version 2 envelope.
      *
-     * O envelope contém o tipo de bucket, a capacidade em elementos,
-     * a ocupação e uma cópia dos elementos ocupados (payload). A codificação
-     * é realizada por encode() de cbor-x.
+     * The envelope contains the bucket type, capacity in elements,
+     * occupancy, and a copy of the occupied elements (payload). Encoding
+     * is performed by cbor-x's encode().
      *
-     * @param {number} handler Handler do bloco.
-     * @returns {Uint8Array} Dados CBOR serializados.
-     * @throws {Error} Se o handler não existir ou os metadados de capacidade
-     * ou ocupação forem inconsistentes.
+     * @param {number} handler Block handle.
+     * @returns {Uint8Array} Serialized CBOR data.
+     * @throws {Error} If the handle does not exist or the capacity
+     * or occupancy metadata is inconsistent.
      */
     dump(handler) {
         if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
@@ -983,21 +983,21 @@ export default class Balloc {
     }
 
     /**
-     * Decodifica um envelope CBOR e recria o bloco serializado.
+     * Decodes a CBOR envelope and recreates the serialized block.
      *
-     * Aceita somente ArrayBuffer ou Uint8Array. Valida a estrutura do envelope,
-     * a versão 2, o tipo de bucket, a capacidade, a ocupação e o tipo e
-     * comprimento do payload. Se a instância tiver bucketSize fixado no
-     * construtor, o tipo serializado deverá corresponder a ele. A capacidade
-     * registrada em elementos é convertida para bytes antes da alocação.
+     * Accepts only ArrayBuffer or Uint8Array. Validates the envelope structure,
+     * version 2, bucket type, capacity, occupancy, and the type and
+     * length of the payload. If the instance has bucketSize fixed in the
+     * constructor, the serialized type must match it. The capacity
+     * recorded in elements is converted to bytes before allocation.
      *
-     * @param {Uint8Array|ArrayBuffer} serialized Buffer com o envelope CBOR.
-     * @returns {number} Handler do bloco restaurado.
-     * @throws {TypeError} Se a entrada, o envelope ou o payload tiverem
-     * tipos ou estruturas inválidos.
-     * @throws {Error} Se a versão não for 2 ou o tipo de bucket divergir
-     * de bucketSize quando a instância possui um tipo padrão fixado.
-     * @throws {RangeError} Se a capacidade ou a ocupação forem inválidas.
+     * @param {Uint8Array|ArrayBuffer} serialized Buffer containing the CBOR envelope.
+     * @returns {number} Handle of the restored block.
+     * @throws {TypeError} If the input, envelope, or payload have
+     * invalid types or structures.
+     * @throws {Error} If the version is not 2 or the bucket type differs
+     * from bucketSize when the instance has a fixed default type.
+     * @throws {RangeError} If the capacity or occupancy is invalid.
      */
     load(serialized) {
         if (!(serialized instanceof ArrayBuffer) && !(serialized instanceof Uint8Array)) {
@@ -1047,25 +1047,25 @@ export default class Balloc {
         return handler;
     }
 
-    // ========== INTEGRAÇÃO E INGESTÃO DE DADOS ========== 
+    // ========== DATA INTEGRATION AND INGESTION ========== 
 
     /**
-     * Carrega dados delegando a operação a um adaptador.
+     * Loads data by delegating the operation to an adapter.
      *
-     * O adaptador deve expor uma função load(allocator). Ela é chamada
-     * sincronamente com a instância atual do Balloc, e seu valor de retorno
-     * é repassado diretamente.
+     * The adapter must expose a load(allocator) function. It is called
+     * synchronously with the current Balloc instance, and its return value
+     * is passed through unchanged.
      *
-     * @param {FormatAdapter} adapter Adaptador com load(allocator).
-     * @returns {*} Valor retornado por adapter.load(this).
-     * @throws {TypeError} Se o adaptador não existir ou load não for função.
+     * @param {FormatAdapter} adapter Adapter implementing load(allocator).
+     * @returns {*} Value returned by adapter.load(this).
+     * @throws {TypeError} If the adapter does not exist or load is not a function.
      */
     loadData(adapter) {
         if (!adapter || typeof adapter.load !== "function") throw new TypeError("adapter must implement load(allocator)");
         return adapter.load(this);
     }
 
-    // ============= UTILITÁRIOS ==============
+    // ============= UTILITIES ==============
 
 
 }
