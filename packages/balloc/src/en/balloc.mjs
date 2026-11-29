@@ -1,27 +1,20 @@
 import { encode, decode } from 'cbor-x';
 
 /**
- * Flag indicating an invalid or unknown value.
+ * Flag indicando valor inválido ou desconhecido.
  */
 const UNKNOWN = 0xFFFFFFFF >>> 0;
 
 /**
- * Valid bucket sizes and types.
- * Only 8, 16, 32, and 64-bit sizes are supported for integer types, and
- * only 16, 32, and 64-bit sizes are supported for floats.
- * Supported data types:
- * u = unsigned integer
- * i = signed integer
- * f = float
- * 
- * Bucket identifier syntax:
- * 
- * [Size in bits][data type]
- * 
- * Examples:
- * A 32-bit unsigned integer bucket: 32u
- * A 64-bit signed integer bucket: 64i
- * 
+ * Mapeia identificadores de bucket para o construtor de TypedArray e
+ * a largura do elemento em bits.
+ *
+ * Inteiros aceitam larguras de 8, 16, 32 e 64 bits; ponto flutuante
+ * aceita 16, 32 e 64 bits. Os sufixos são u (inteiro não sinalizado),
+ * i (inteiro sinalizado) e f (ponto flutuante).
+ *
+ * O identificador segue o formato [largura][tipo], por exemplo, 32u,
+ * 64i ou 32f.
  */
 const BUCKET_MAPPING = Object.freeze({
     "8u": { type: "Uint8", bits: 8 },
@@ -38,977 +31,649 @@ const BUCKET_MAPPING = Object.freeze({
 });
 
 /**
- * Bucket types supported by the allocator:
- * - Unsigned integers: '8u', '16u', '32u', '64u'
- * - Signed integers: '8i', '16i', '32i', '64i'
- * - Floating point: '16f', '32f', '64f'
+ * Tipos de bucket suportados pelo alocador:
+ * - Inteiros não sinalizados: '8u', '16u', '32u', '64u'
+ * - Inteiros sinalizados: '8i', '16i', '32i', '64i'
+ * - Ponto flutuante: '16f', '32f', '64f'
  *
  * @typedef {'8u'|'16u'|'32u'|'64u'|'8i'|'16i'|'32i'|'64i'|'16f'|'32f'|'64f'} BucketType
  */
 
-/**
- * System endianness flag.
- *
- * Detects whether the system is Little Endian, which affects
- * byte order in DataView operations.
- */
-const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
 
 
 /**
- * Metadata format.
- *
- * [32bits address][32bits occupied][8bits capacity][8bits cookie][8bits flags][40bits reserved]
- *
- *
- * Total: 16 bytes
- */
-const HEADER_SIZE = 16 >>> 0;
-const ADDRESS_OFFSET = 0 >>> 0;
-const OCCUPIED_OFFSET = 4 >>> 0;
-const CAPACITY_OFFSET = 8 >>> 0;
-const COOKIE_OFFSET = 9 >>> 0;
-const FLAGS_OFFSET = 10 >>> 0;
-
-/**
- * Flags:
- * bit 0: VIEW_LOCK
- */
-const VIEW_LOCK = 1 >>> 0;
-
-
-const ROTATE_32BITS = 4294967296;
-const CLAMP_11BITS = 0x7FF >>> 0;
-
-/**
- * Structure containing the metadata encoded in a handle.
+ * Verifica se um valor é uma instância de TypedArray.
  * 
- * @typedef {Object} Metadata
- * @property {number} byteCapacity - The byte capacity of the memory block.
- * @property {number} capacityExponent - The capacity of the memory block expressed as a base-two exponent.
- * @property {number} dataAddress - Address of the memory block within the dataBus.
- * @property {number} generation - Generation to which the handle belongs.
- * @property {number} headerAddress - Address of the header within the controlBus.
- * @property {number} occupied - Number of occupied elements in the block.
- * @property {number} borrowed - Flag indicating whether the block has been borrowed by withView().
- */
-
-/**
- * Checks if a value is a TypedArray instance.
- * 
- * @param {any} val - Value to be tested.
- * @returns {boolean} `true` if the value is a TypedArray, otherwise `false`.
+ * @param {any} val - Valor a ser testado.
+ * @returns {boolean} `true` se o valor for um TypedArray, caso contrário `false`.
  */
 const isTypedArray = (val) => ArrayBuffer.isView(val) && !(val instanceof DataView);
 
 /**
- * Echo Stack Dual Bus Bump Allocator with ReBump GC.
- */
-/**
- * Synchronous adapter contract for data ingestion.
+ * Contrato de um adaptador síncrono para ingestão de dados.
  *
- * The adapter receives the Balloc instance and uses its public API to store data, returning the handler that identifies the primary block.
+ * O adaptador recebe a instância do Balloc e utiliza sua API pública para
+ * armazenar os dados, retornando o handler que identifica o bloco principal.
  *
  * @typedef {Object} FormatAdapter
- * @property {(allocator: Balloc) => number} load - Loads data into the allocator and returns the corresponding handler.
+ * @property {(allocator: Balloc) => *} load - Carrega os dados no alocador
+ * e retorna o resultado da operação. O Balloc repassa esse valor sem validá-lo.
  */
 
+/**
+ * Alocador de blocos de memória com handlers monotônicos e views tipadas.
+ *
+ * Cada alocação possui um ArrayBuffer próprio; a instância mantém os blocos
+ * em um registro indexado por handler e acompanha a ocupação de cada bloco.
+ */
 export default class Balloc {
 
     /**
-     * Creates an instance of the `Balloc` memory allocator.
+     * Cria uma instância do alocador.
      *
-     * The allocator maintains two independent buffers:
-     * - `dataBus`: stores the data of allocated blocks;
-     * - `controlBus`: stores headers and other control metadata.
+     * Inicializa o limite usado para validar solicitações de alocação,
+     * o tipo de bucket padrão opcional e as estruturas que associam
+     * handlers aos blocos. Cada bloco recebe seu próprio ArrayBuffer
+     * quando alloc() é chamado.
      *
-     * Each block has a fixed-size header (`HEADER_SIZE`) and is
-     * identified externally by a 43-bit logical handle, composed
-     * of an 11-bit generation and its 32-bit header address.
-     *
-     * The capacity of each block is rounded up to the next power of
-     * two in elements, respecting the width of the configured bucket.
-     *
-     * @param {number} [size=65535] - Initial capacity of the `dataBus`, in bytes.
-     * Must be a safe integer in the range [2, 0x80000000].
-     * @param {BucketType} [bucketSize="32u"] - Identifier for the bucket type and size
-     * (e.g., '32u' for Uint32, '64f' for Float64, '8i' for Int8).
-     * @param {number} [metadataSize=1024] - Initial capacity of the `controlBus`,
-     * in bytes. Must be a safe integer in the range
-     * [HEADER_SIZE, 0x80000000].
-     *
-     * @throws {RangeError} If `size` is outside the allowed range.
-     * @throws {RangeError} If `bucketSize` is not a valid bucket identifier.
-     * @throws {RangeError} If `metadataSize` is outside the allowed range.
+     * @param {number|null} [size=0x80000000] Limite usado na validação
+     * do tamanho solicitado por alloc(). Deve ser um inteiro seguro
+     * entre 2 e 0x80000000.
+     * @param {BucketType|null} [bucketSize=null] Tipo de bucket padrão.
+     * Quando definido, prevalece sobre bucketType em alloc().
+     * @throws {RangeError} Se size ou bucketSize forem inválidos.
      */
-    constructor(size = 65535, bucketSize = "32u", metadataSize = 1024) {
-
+    constructor(size = null, bucketSize = null) {
+        size = size ?? 0x80000000;
         if (!Number.isSafeInteger(size) || size < 2 || size > 0x80000000) throw new RangeError(`Parameter size must be in range [2, 0x80000000] but size is ${size}`);
 
-
-        if (!BUCKET_MAPPING[bucketSize]) {
+        if (bucketSize !== null && !BUCKET_MAPPING[bucketSize]) {
             throw new RangeError(`bucketSize must be in ([ 8 || 16 || 32 || 64][ u || i ]) || ([ 16 || 32 || 64][ f ]) but I found ${bucketSize}`);
         }
 
-        if (!Number.isSafeInteger(metadataSize) || metadataSize < HEADER_SIZE || metadataSize > 0x80000000) throw new RangeError(`Parameter metadataSize must be in range [HEADER_SIZE, 0x80000000] but metadataSize is ${metadataSize}`);
-
-        this.wordType = bucketSize;
-        this.bucketType = BUCKET_MAPPING[bucketSize].type;
-        this.bucketSize = BUCKET_MAPPING[bucketSize].bits >>> 0;
-        this.bucketArray = globalThis[`${this.bucketType}Array`];
-        this.wordSize = this.bucketSize >>> 3;
-        this.wordShift = this.bucketSize >>> 4;
-        this.size = Math.max(1 << (32 - Math.clz32(size - 1)) >>> 0, this.wordSize);
-        this.headerSize = 1 << (32 - Math.clz32(metadataSize - 1)) >>> 0;
-        this.dataPointer = 0 >>> 0;
-        this.controlPointer = 0 >>> 0;
-        this.echoPointer = 0 >>> 0;
-        this.generation = 0 >>> 0;
-        this.dataBus = new Uint8Array(this.size);
-        this.controlBus = new Uint8Array(this.headerSize);
-        this.dataAdapter = new DataView(this.dataBus.buffer);
-        this.controlAdapter = new DataView(this.controlBus.buffer);
-        this.auxiliary = new globalThis[`${this.bucketType}Array`](this.dataBus.buffer);
-        this.writer = this.dataAdapter[`set${this.bucketType}`].bind(this.dataAdapter);
-        this.reader = this.dataAdapter[`get${this.bucketType}`].bind(this.dataAdapter);
-        this.recycle = new Map();
-
-        /** @type {Metadata} */
-        this.metadata = {
-            generation: 0 >>> 0,
-            headerAddress: 0 >>> 0,
-            dataAddress: 0 >>> 0,
-            capacityExponent: 0 >>> 0,
-            byteCapacity: 0 >>> 0,
-            occupied: 0 >>> 0,
-        };
-
+        this.maxByteSize = size;
+        this.bucketSize = bucketSize;
+        this.bus = Object.create(null);
+        this.lastHandler = 0;
     }
 
-    // ========== ALLOCATION ==========
 
     /**
-     * Allocates a new memory block.
+     * Aloca um bloco de memória e retorna seu handler.
      *
-     * The requested capacity is converted to the smallest power of two that
-     * can accommodate `size` elements. The block is obtained preferentially from the list
-     * of recyclable regions with the corresponding capacity; if a compatible
-     * region does not exist, the block is reserved at the top of the `dataBus`.
+     * size define o tamanho do ArrayBuffer em bytes. A view tipada é
+     * selecionada por bucketType e contém a quantidade de elementos
+     * compatível com esse tamanho de buffer. Se a instância tiver
+     * bucketSize definido, ele prevalece sobre bucketType.
      *
-     * Next, a header is obtained from the control space. Previously freed headers
-     * can be reused via the internal recycling stack;
-     * otherwise, the `controlBus` is expanded when necessary.
+     * Cada alocação recebe um handler monotônico, nunca reutilizado. O espaço
+     * de identificadores é limitado a 32 bits sem sinal.
      *
-     * The header receives the address, capacity, initial occupancy (zero), and
-     * a validation cookie. The returned value encodes the allocation generation
-     * and the header address:
-     *
-     *     [11 generation bits][32 header address bits]
-     *
-     * @param {number} [size=16] - Minimum number of elements the block must
-     * accommodate. Must be a safe integer in the range [2, 0x80000000].
-     * @returns {number} Handle identifying the allocated block.
-     * @throws {RangeError} If `size` is outside the allowed range.
-     * @throws {Error} If it is necessary to expand the `dataBus` while any
-     * block is borrowed via withView().
+     * @param {number} [size=16] Tamanho do ArrayBuffer em bytes. Deve ser
+     * inteiro seguro, maior ou igual a 2 e menor que maxByteSize.
+     * @param {BucketType} [bucketType="32u"] Tipo da view tipada.
+     * @returns {number} Handler do bloco alocado.
+     * @throws {RangeError} Se o tipo de bucket ou o tamanho forem inválidos.
      */
-    alloc(size = 16) {
-        if (!Number.isSafeInteger(size) || size < 2 || size > 0x80000000) throw new RangeError(`Parameter size must be in range [2, 0x80000000] but size is ${size}`);
-
-        const capacity = (32 - Math.clz32(size - 1));
-        const blockSize = (1 << capacity >>> 0) * this.wordSize;
-
-        let dataAddress = this.recyclePop(blockSize);
-
-        if (dataAddress === UNKNOWN) {
-            while (this.dataPointer + blockSize > this.size) this.grow();
-            dataAddress = this.dataPointer;
-            this.dataPointer += blockSize;
+    alloc(size = 16, bucketType = "32u") {
+        bucketType = this.bucketSize ?? bucketType;
+        if (!BUCKET_MAPPING[bucketType]) {
+            throw new RangeError(`bucketSize must be in ([ 8 || 16 || 32 || 64][ u || i ]) || ([ 16 || 32 || 64][ f ]) but I found ${bucketType}`);
         }
+        if (!Number.isSafeInteger(size) || size < 2 || size >= this.maxByteSize || size % (BUCKET_MAPPING[bucketType].bits / 8) !== 0) throw new RangeError(`Parameter size must be an aligned integer in range [2, ${this.maxByteSize}) for ${bucketType}`);
 
-        let headerAddress = 0 >>> 0;
-        if (this.echoPointer > this.controlPointer) {
-            this.echoPointer -= 4;
-            headerAddress = this.controlAdapter.getUint32(this.echoPointer, IS_LITTLE_ENDIAN);
-        } else {
-            if (this.controlPointer + HEADER_SIZE > this.controlAdapter.byteLength) this.headerGrow();
-            headerAddress = this.controlPointer;
-            this.controlPointer += HEADER_SIZE;
-            this.echoPointer += HEADER_SIZE;
-        }
+        if (this.lastHandler >= 0xFFFFFFFF) throw new RangeError("Handler space exhausted");
+        const newHandler = ++this.lastHandler;
+        const dataBuffer = new ArrayBuffer(size);
+        const dataBus = new globalThis[`${BUCKET_MAPPING[bucketType].type}Array`](dataBuffer);
+        const newPack = this.bus[newHandler] = Object.create(null);
 
-        this.controlAdapter.setUint32(headerAddress + ADDRESS_OFFSET, dataAddress, IS_LITTLE_ENDIAN);
-        this.controlAdapter.setUint32(headerAddress + OCCUPIED_OFFSET, 0, IS_LITTLE_ENDIAN);
-        this.controlAdapter.setUint8(headerAddress + CAPACITY_OFFSET, capacity);
-        this.controlAdapter.setUint8(headerAddress + COOKIE_OFFSET, this.bakeCookie(headerAddress, ++this.generation));
-        this.controlBus[headerAddress + FLAGS_OFFSET] = 0;
+        newPack.bucketType = bucketType;
+        newPack.dataBuffer = dataBuffer;
+        newPack.dataBus = dataBus;
+        newPack.occupied = 0;
+        newPack.borrowed = 0;
 
-        return (this.generation & CLAMP_11BITS) * ROTATE_32BITS + headerAddress;
+        return newHandler;
     }
 
     /**
-     * Expands a block's capacity to the next power of two.
+     * Substitui o armazenamento de um bloco por um buffer de maior capacidade.
      *
-     * When the block is located at the current top of the `dataBus`, expansion
-     * occurs in-place: only its capacity and `dataPointer` are
-     * updated.
+     * newSize é expresso em elementos. Se omitido ou null, a capacidade
+     * dobra; o resultado é limitado pelo maxByteSize, convertido para
+     * elementos conforme BYTES_PER_ELEMENT. Os elementos ocupados são
+     * copiados para o novo buffer.
      *
-     * If another region exists after the block, a new region with double the
-     * capacity is obtained from the recyclable space or allocated at the top of the `dataBus`.
-     * The currently occupied elements are then copied to the new region,
-     * and the previous region is returned to the recycling list.
-     *
-     * The handle remains valid because its header is preserved and only the
-     * address and capacity recorded in it are updated.
-     *
-     * @param {number} handler - Handle of the block to be expanded.
+     * @param {number} handler Handler do bloco.
+     * @param {number|null} [newSize=null] Nova capacidade em elementos.
      * @returns {void}
-     * @throws {Error} If the handle is invalid, corrupted, or the block
-     * is borrowed via withView(). Also occurs if expansion requires
-     * dataBus remapping while another block is borrowed.
-     * @throws {AggregateError} If the capacity has reached the maximum
-     * supported limit.
+     * @throws {Error} Se o handler não existir ou o bloco estiver emprestado.
+     * @throws {RangeError} Se a nova capacidade não for um inteiro seguro
+     * maior que a capacidade atual.
      */
-    realloc(handler) {
+    realloc(handler, newSize = null) {
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
 
-        const generation = (handler / ROTATE_32BITS) & CLAMP_11BITS;
-        const headerAddress = handler >>> 0;
-        const dataAddress = this.controlAdapter.getUint32(headerAddress + ADDRESS_OFFSET, IS_LITTLE_ENDIAN);
-        const occupied = this.controlAdapter.getUint32(headerAddress + OCCUPIED_OFFSET, IS_LITTLE_ENDIAN);
-        const capacity = this.controlAdapter.getUint8(headerAddress + CAPACITY_OFFSET);
-        const cookie = this.controlAdapter.getUint8(headerAddress + COOKIE_OFFSET);
-        const borrowed = this.controlAdapter.getUint8(headerAddress + FLAGS_OFFSET) & VIEW_LOCK;
+        const pack = this.bus[handler];
+        if (pack.borrowed) throw new Error("Block is borrowed");
 
-        if (cookie !== this.bakeCookie(headerAddress, generation)) {
-            throw new Error("Invalid or corrupted handle");
-        }
+        const oldCapacity = pack.dataBus.length;
+        if (newSize !== null && (!Number.isSafeInteger(newSize) || newSize <= oldCapacity)) throw new RangeError("Invalid reallocation size");
 
-        if (borrowed) {
-            throw new Error("Block is borrowed");
-        }
+        const maxCapacity = Math.floor((this.maxByteSize - 1) / pack.dataBus.BYTES_PER_ELEMENT);
+        const newCapacity = Math.min(newSize ?? oldCapacity * 2, maxCapacity);
+        if (newCapacity <= oldCapacity) throw new RangeError("Invalid reallocation size");
 
-        if (capacity >= 31) throw new AggregateError([new Error("Can´t reallocate handler."), new RangeError("Capacity has reached its limit.")], "Internal Error.");
+        const newBuffer = new ArrayBuffer(newCapacity * pack.dataBus.BYTES_PER_ELEMENT);
+        const newDataBus = new globalThis[`${BUCKET_MAPPING[pack.bucketType].type}Array`](newBuffer);
 
-        const newCapacity = capacity + 1;
-        const newBlockSize = (1 << newCapacity >>> 0) * this.wordSize;
-        const oldBlockSize = (1 << capacity >>> 0) * this.wordSize;
+        newDataBus.set(pack.dataBus.subarray(0, pack.occupied));
 
-        if (dataAddress + oldBlockSize === this.dataPointer) {
-            while (dataAddress + newBlockSize > this.size) this.grow();
-
-            this.controlAdapter.setUint8(headerAddress + CAPACITY_OFFSET, newCapacity);
-            this.dataPointer = dataAddress + newBlockSize;
-            return;
-        }
-
-        let newAddress = this.recyclePop(newBlockSize);
-
-        if (newAddress === UNKNOWN) {
-            while (this.dataPointer + newBlockSize > this.size) this.grow();
-
-            newAddress = this.dataPointer;
-            this.dataPointer += newBlockSize;
-        }
-
-        this.dataBus.copyWithin(newAddress, dataAddress, dataAddress + occupied * this.wordSize);
-
-        this.controlAdapter.setUint32(headerAddress + ADDRESS_OFFSET, newAddress, IS_LITTLE_ENDIAN);
-        this.controlAdapter.setUint8(headerAddress + CAPACITY_OFFSET, newCapacity);
-
-        this.recyclePush(oldBlockSize, dataAddress);
+        pack.dataBuffer = newBuffer;
+        pack.dataBus = newDataBus;
     }
 
     /**
-     * Reduces a block to the smallest power-of-two capacity that can contain
-     * its occupied elements, while preserving its address and handler.
+     * Reduz a capacidade do bloco para uma quantidade calculada a partir
+     * de sua ocupação.
      *
-     * If the block is at the top of the dataBus, dataPointer is moved backward.
-     * Otherwise, the released tail is split into power-of-two regions and each
-     * region is returned to the recycling list.
+     * A nova capacidade é a menor potência de dois que comporta os elementos
+     * ocupados, com mínimo de dois elementos. O método cria um novo ArrayBuffer
+     * e copia os elementos ocupados. Se a capacidade calculada não for menor
+     * que a atual, lança RangeError. Não há reciclagem de regiões nem
+     * compactação de heap.
      *
-     * @param {number} handler - Handler of the block to shrink.
+     * @param {number} handler Handler do bloco.
      * @returns {void}
-     * @throws {Error} If the handler is invalid, corrupted, or borrowed by withView().
+     * @throws {Error} Se o handler não existir ou o bloco estiver emprestado.
+     * @throws {RangeError} Se a capacidade calculada não for menor que a atual.
      */
     shrink(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        if (meta.borrowed) throw new Error("Block is borrowed");
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
 
-        const newCapacity = Math.max(1, 32 - Math.clz32(Math.max(2, meta.occupied) - 1));
-        if (newCapacity >= meta.capacityExponent) return;
+        const pack = this.bus[handler];
+        if (pack.borrowed) throw new Error("Block is borrowed");
 
-        const oldBlockSize = meta.byteCapacity;
-        const newBlockSize = (2 ** newCapacity) * this.wordSize;
-        const oldEnd = meta.dataAddress + oldBlockSize;
+        const oldCapacity = pack.dataBus.length;
+        const newCapacity = 2 ** Math.ceil(Math.log2(Math.max(2, pack.occupied)));
 
-        this.controlAdapter.setUint8(meta.headerAddress + CAPACITY_OFFSET, newCapacity);
+        if (newCapacity >= oldCapacity) return;
+        if (!Number.isSafeInteger(newCapacity)) throw new RangeError("Invalid reallocation size");
 
-        if (oldEnd === this.dataPointer) {
-            this.dataPointer = meta.dataAddress + newBlockSize;
-            return;
-        }
+        const newBuffer = new ArrayBuffer(newCapacity * pack.dataBus.BYTES_PER_ELEMENT);
+        const newDataBus = new globalThis[`${BUCKET_MAPPING[pack.bucketType].type}Array`](newBuffer);
 
-        let address = meta.dataAddress + newBlockSize;
-        for (let exponent = newCapacity; exponent < meta.capacityExponent; exponent++) {
-            const segmentSize = (2 ** exponent) * this.wordSize;
-            this.recyclePush(segmentSize, address);
-            address += segmentSize;
-        }
+        newDataBus.set(pack.dataBus.subarray(0, pack.occupied));
+
+        pack.dataBuffer = newBuffer;
+        pack.dataBus = newDataBus;
     }
 
-    /**
-    * Frees a memory block.
-    *
-    * The block's header is invalidated by zeroing its cookie, and its
-    * address is registered for later reuse. The data region
-    * is also returned to the recycling system, except when the block is
-    * exactly at the top of the `dataBus`; in that case, the `dataPointer` is simply
-    * rolled back, eliminating the region without creating an entry in the recycling
-    * list.
-    *
-    * @param {number} handler - Handle of the block to be freed.
-    * @returns {void}
-    * @throws {Error} If the handle is invalid, corrupted, or the block
-    * is borrowed via withView().
-    */
+/**
+     * Libera um bloco e invalida permanentemente seu handler.
+     *
+     * Remove a entrada de bus. Handlers não são reutilizados. Não há
+     * coalescência ou reciclagem de regiões de um heap compartilhado.
+     *
+     * @param {number} handler Handler do bloco a liberar.
+     * @returns {void}
+     * @throws {Error} Se o handler não existir ou o bloco estiver emprestado.
+     */
     free(handler) {
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
 
-        const generation = (handler / ROTATE_32BITS) & CLAMP_11BITS;
-        const headerAddress = handler >>> 0;
-        const dataAddress = this.controlAdapter.getUint32(headerAddress + ADDRESS_OFFSET, IS_LITTLE_ENDIAN);
-        const capacity = this.controlAdapter.getUint8(headerAddress + CAPACITY_OFFSET);
-        const cookie = this.controlAdapter.getUint8(headerAddress + COOKIE_OFFSET);
-        const borrowed = this.controlAdapter.getUint8(headerAddress + FLAGS_OFFSET) & VIEW_LOCK;
+        const pack = this.bus[handler];
+        if (pack.borrowed) throw new Error("Block is borrowed");
 
-        if (cookie !== this.bakeCookie(headerAddress, generation)) {
-            throw new Error("Invalid or corrupted handle");
-        }
-
-        if (borrowed) {
-            throw new Error("Block is borrowed");
-        }
-
-        const blockSize = (1 << capacity >>> 0) * this.wordSize;
-        this.controlAdapter.setUint8(headerAddress + COOKIE_OFFSET, 0);
-
-        if (this.echoPointer + 4 <= this.controlBus.byteLength) {
-            this.controlAdapter.setUint32(this.echoPointer, headerAddress, IS_LITTLE_ENDIAN);
-            this.echoPointer += 4;
-        }
-
-        if (dataAddress + blockSize === this.dataPointer) {
-            this.dataPointer = dataAddress;
-        } else {
-            this.recyclePush(blockSize, dataAddress);
-        }
+        delete this.bus[handler];
     }
-    // ========== RECYCLING ==========
+    // ========== RECICLAGEM ==========
+
+
+
+    // ========== COLETA DE LIXO ==========
+
+ 
+
+    // ========== ESCALONAGEM ==========
+
+
+    // ========== OPERAÇÕES DE STACK ==========
 
     /**
-     * [INTERNAL USE]
-     * Inserts a free region into the recycling list.
+     * Adiciona um elemento ao final da sequência ocupada pelo bloco.
      *
-     * The list is organized by capacity in bytes. For each capacity, the
-     * stored value is a `Uint32Array` whose zero position contains the quantity
-     * of registered addresses and subsequent positions contain the addresses of
-     * the free regions:
+     * O elemento é gravado na primeira posição livre após o último elemento
+     * ocupado. A ocupação do bloco é incrementada somente quando existe espaço
+     * disponível em sua capacidade.
      *
-     *     [count, address1, address2, ...]
-     *
-     * When the page becomes full, its buffer is expanded to double its current
-     * capacity.
-     *
-     * @param {number} capacity - Capacity of the free region, in bytes.
-     * @param {number} address - Initial address of the region in the `dataBus`.
-     * @returns {void}
-     * @private
-     */
-    recyclePush(capacity, address) {
-        if (this.recycle.has(capacity)) {
-            let page = this.recycle.get(capacity);
-            const count = page[0];
-
-            if (count === page.length - 1) {
-                const newBuffer = page.buffer.transfer(page.buffer.byteLength * 2);
-                page = new Uint32Array(newBuffer);
-                this.recycle.set(capacity, page);
-            }
-
-            page[count + 1] = address;
-            page[0] = count + 1;
-        } else {
-            this.recycle.set(capacity, new Uint32Array([1, address]));
-        }
-    }
-
-    /**
-     * [INTERNAL USE]
-     * Removes a free region from the recycling list.
-     *
-     * The search is performed by the exact requested capacity. When a corresponding
-     * page exists, the last registered address is removed from the page and returned,
-     * implementing recycling as a LIFO stack.
-     *
-     * @param {number} capacity - Desired capacity, in bytes.
-     * @returns {number} Initial address of a recyclable region or `UNKNOWN`
-     * when a region with the requested capacity does not exist.
-     * @private
-     */
-    recyclePop(capacity) {
-        if (!this.recycle.has(capacity)) return UNKNOWN;
-
-        const page = this.recycle.get(capacity);
-        const count = page[0];
-
-        if (count === 0) return UNKNOWN;
-
-        const address = page[count];
-        page[0] = count - 1;
-
-        return address;
-    }
-
-    // ========== GARBAGE COLLECTION ==========
-
-    /**
-     * Compacts the `dataBus` using the ReBump algorithm.
-     *
-     * Sequentially traverses the headers registered in the `controlBus` and copies
-     * still-valid regions to a new `dataBus`, eliminating free spaces
-     * between them. Each surviving block's address is updated in its
-     * respective header.
-     *
-     * The order of blocks in the `controlBus` is preserved. The internal data of
-     * each block is also fully preserved, including its reserved capacity
-     * and current occupancy.
-     *
-     * Upon completion of compaction:
-     * - all recyclable regions are eliminated;
-     * - `dataPointer` points to the first byte after the last live block;
-     * - the `dataBus` represents a contiguous heap for active blocks.
-     *
-     * Control complexity is O(n), where `n` is the number of traversed
-     * headers. The effective memory movement cost also depends on the volume
-     * of bytes belonging to live blocks.
-     *
-     * @returns {void}
-     * @throws {Error} If any block is borrowed via withView().
-     */
-    gc() {
-        this.assertNoActiveViews();
-
-        const newDataBus = new Uint8Array(this.dataBus.buffer.byteLength);
-        this.recycle.clear();
-        this.dataPointer = 0 >>> 0;
-
-        for (let i = 0; i < this.controlPointer; i += HEADER_SIZE) {
-            if (this.controlBus[i + COOKIE_OFFSET] === 0) continue;
-
-            const start = this.controlAdapter.getUint32(i + ADDRESS_OFFSET, IS_LITTLE_ENDIAN);
-            const size = (1 << this.controlBus[i + CAPACITY_OFFSET] >>> 0) * this.wordSize;
-            const end = start + size;
-
-            newDataBus.set(this.dataBus.subarray(start, end), this.dataPointer);
-            this.controlAdapter.setUint32(i + ADDRESS_OFFSET, this.dataPointer, IS_LITTLE_ENDIAN);
-            this.dataPointer += size;
-        }
-
-        this.dataBus = newDataBus;
-        this.dataAdapter = new DataView(this.dataBus.buffer);
-        this.auxiliary = new globalThis[`${this.bucketType}Array`](this.dataBus.buffer);
-        this.writer = this.dataAdapter[`set${this.bucketType}`].bind(this.dataAdapter);
-        this.reader = this.dataAdapter[`get${this.bucketType}`].bind(this.dataAdapter);
-    }
-
-    // ========== SCALING ==========
-
-    /**
-     * [!!! INTERNAL USE, DO NOT USE IN YOUR CODE !!!]
-     * Expands the `dataBus` to double its current capacity.
-     *
-     * The underlying buffer is transferred to a larger `ArrayBuffer`, preserving
-     * existing data. All views associated with the buffer are recreated
-     * to reference the new storage.
-     *
-     * @returns {void}
-     * @throws {Error} If any block is borrowed via withView().
-     * @throws {RangeError} If the `dataBus` capacity has already exceeded the
-     * maximum supported limit.
-     * @private
-     */
-    grow() {
-        this.assertNoActiveViews();
-
-        if (this.size > 0x80000000) throw new RangeError("Data bus capacity exceeded");
-
-        const newSize = (this.size * 2) >>> 0;
-        const newBuffer = this.dataBus.buffer.transfer(newSize);
-
-        this.size = newSize;
-        this.dataBus = new Uint8Array(newBuffer);
-        this.dataAdapter = new DataView(newBuffer);
-        this.writer = this.dataAdapter[`set${this.bucketType}`].bind(this.dataAdapter);
-        this.reader = this.dataAdapter[`get${this.bucketType}`].bind(this.dataAdapter);
-        this.auxiliary = new this.bucketArray(newBuffer);
-    }
-
-    /**
-     * [!!! INTERNAL USE, DO NOT USE IN YOUR CODE !!!]
-     * Expands the `controlBus` to double its current capacity.
-     *
-     * The underlying buffer is transferred to a larger `ArrayBuffer`, preserving
-     * existing headers. The `controlAdapter` is recreated to reference
-     * the new storage.
-     *
-     * @returns {void}
-     * @throws {RangeError} If the current `controlBus` capacity has already
-     * exceeded the maximum supported limit.
-     * @private
-     */
-    headerGrow() {
-        if (this.controlBus.byteLength > 0x80000000) throw new RangeError("Control bus capacity exceeded");
-        const newSize = (this.controlBus.byteLength * 2) >>> 0;
-        const newBuffer = this.controlBus.buffer.transfer(newSize);
-
-        this.controlBus = new Uint8Array(newBuffer);
-        this.controlAdapter = new DataView(newBuffer);
-    }
-
-    // ========== STACK OPERATIONS ==========
-
-    /**
-     * Appends an element to the end of the sequence occupied by the block.
-     *
-     * The element is written at the first free position after the last occupied
-     * element. Block occupancy is incremented only when space is available
-     * within its capacity.
-     *
-     * @param {number} value - Value to be inserted.
-     * @returns {boolean} `true` if the value was inserted; `false` if the block
-     * is already out of available space.
-     * @throws {Error} If the handle is invalid, corrupted, or the block is borrowed via withView().
+     * @param {number} handler - Handler do bloco.
+     * @param {number} value - Valor a ser inserido.
+     * @returns {boolean} `true` se o valor foi inserido; `false` se o bloco
+     * já estiver sem espaço disponível.
+     * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco estiver emprestado por withView().
      * 
      */
     push(handler, value) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        if (meta.borrowed) throw new Error("Block is borrowed");
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        if ((meta.occupied + 1) * this.wordSize > meta.byteCapacity) return false;
+        const pack = this.bus[handler];
 
-        this.writer(meta.dataAddress + meta.occupied * this.wordSize, value, IS_LITTLE_ENDIAN);
-        this.controlAdapter.setUint32(meta.headerAddress + OCCUPIED_OFFSET, meta.occupied + 1, IS_LITTLE_ENDIAN);
+        if (pack.borrowed) {
+            throw new Error("Block is borrowed");
+        }
 
+        if (pack.occupied >= pack.dataBus.length) return false;
+        pack.dataBus[pack.occupied++] = value;
         return true;
     }
 
     /**
-     * Removes the last occupied element from the block and returns it.
+     * Remove e retorna o último elemento ocupado. Se o bloco estiver vazio,
+     * retorna undefined sem alterar a ocupação.
      *
-     * Occupancy is decremented before reading the removed element. The corresponding
-     * bytes are not cleared and remain in the allocated region, but cease to be
-     * part of the occupied sequence.
-     *
-     * @param {number} handler - Block handle.
-     * @returns {number|undefined} Removed value or `undefined` if the block
-     * is empty.
-     * @throws {Error} If the handle is invalid, corrupted, or the block is borrowed via withView().
+     * @param {number} handler Handler do bloco.
+     * @returns {number|bigint|undefined} Valor encontrado no índice anterior
+     * à redução da ocupação.
+     * @throws {Error} Se o handler não existir ou o bloco estiver emprestado.
      */
     pop(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        if (meta.borrowed) throw new Error("Block is borrowed");
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        if (meta.occupied === 0) return undefined;
+        const pack = this.bus[handler];
 
-        this.controlAdapter.setUint32(meta.headerAddress + OCCUPIED_OFFSET, meta.occupied - 1, IS_LITTLE_ENDIAN);
-        return this.reader(meta.dataAddress + (meta.occupied - 1) * this.wordSize, IS_LITTLE_ENDIAN);
+        if (pack.borrowed) {
+            throw new Error("Block is borrowed");
+        }
+
+        if (pack.occupied === 0) return undefined;
+        return pack.dataBus[--pack.occupied];
     }
 
     /**
-     * Returns the last occupied element without removing it.
+     * Retorna o último elemento ocupado sem removê-lo.
      *
-     * @param {number} handler - Block handle.
-     * @returns {number|undefined} Last occupied value or `undefined` if the
-     * block is empty.
-     * @throws {Error} If the handle is invalid or corrupted.
+     * @param {number} handler - Handler do bloco.
+     * @returns {number|undefined} Último valor ocupado ou `undefined` se o
+     * bloco estiver vazio.
+     * @throws {Error} Se o handler não existir ou o bloco estiver emprestado.
      */
     peek(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        if (meta.occupied === 0) return undefined;
+        const pack = this.bus[handler];
 
-        return this.reader(meta.dataAddress + (meta.occupied - 1) * this.wordSize, IS_LITTLE_ENDIAN);
+        if (pack.borrowed) {
+            throw new Error("Block is borrowed");
+        }
+
+        return pack.dataBus[pack.occupied - 1];
     }
 
-    // ========== QUEUE OPERATIONS ==========
+    // ========== OPERAÇÕES DE QUEUE ==========
 
     /**
-     * Inserts an element at the beginning of the occupied sequence.
+     * Desloca os elementos ocupados uma posição em direção ao fim do bloco.
      *
-     * Currently occupied elements are shifted forward by one position and
-     * `value` is written at the first position. The operation requires a free
-     * position within the block's capacity.
+     * Executa copyWithin(1, 0, occupied) sobre a view tipada. O argumento
+     * value não é utilizado, a ocupação não é alterada e o método retorna
+     * a própria view tipada.
      *
-     * The operation cost is proportional to the number of occupied elements,
-     * as data needs to be shifted.
-     *
-     * @param {number} handler - Block handle.
-     * @param {number} value - Value to be inserted.
-     * @returns {boolean} `true` if the value was inserted; `false` if the block
-     * is full.
-     * @throws {Error} If the handle is invalid, corrupted, or the block is borrowed via withView().
+     * @param {number} handler Handler do bloco.
+     * @param {number} value Parâmetro atualmente não utilizado.
+     * @returns {TypedArray} View tipada do bloco.
+     * @throws {Error} Se o handler não existir ou o bloco estiver emprestado.
      */
     nudge(handler, value) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        if (meta.borrowed) throw new Error("Block is borrowed");
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
 
-        if ((meta.occupied + 1) * this.wordSize > meta.byteCapacity) return false;
+        const pack = this.bus[handler];
+        if (pack.borrowed) throw new Error("Block is borrowed");
+        if (pack.occupied >= pack.dataBus.length) return false;
 
-        this.dataBus.copyWithin(meta.dataAddress + this.wordSize, meta.dataAddress, meta.dataAddress + meta.occupied * this.wordSize);
-        this.writer(meta.dataAddress, value, IS_LITTLE_ENDIAN);
-        this.controlAdapter.setUint32(meta.headerAddress + OCCUPIED_OFFSET, meta.occupied + 1, IS_LITTLE_ENDIAN);
-
+        pack.dataBus.copyWithin(1, 0, pack.occupied);
+        pack.dataBus[0] = value;
+        pack.occupied++;
         return true;
     }
 
     /**
-     * Removes the first occupied element from the block and returns it.
+     * Retorna o valor do primeiro slot e desloca os elementos ocupados
+     * restantes uma posição em direção ao início do bloco.
      *
-     * Remaining elements are shifted one position toward the beginning
-     * of the occupied region. The physical capacity of the block remains unchanged.
+     * A implementação não decrementa a ocupação após o deslocamento.
      *
-     * The operation cost is proportional to the number of shifted elements.
-     *
-     * @param {number} handler - Block handle.
-     * @returns {number|undefined} First removed value or `undefined` if the
-     * block is empty.
-     * @throws {Error} If the handle is invalid, corrupted, or the block is borrowed via withView().
+     * @param {number} handler Handler do bloco.
+     * @returns {number|bigint|undefined} Valor armazenado no primeiro slot.
+     * @throws {Error} Se o handler não existir ou o bloco estiver emprestado.
      */
     pull(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        if (meta.borrowed) throw new Error("Block is borrowed");
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
 
-        if (meta.occupied === 0) return undefined;
+        const pack = this.bus[handler];
+        if (pack.borrowed) throw new Error("Block is borrowed");
+        if (pack.occupied === 0) return undefined;
 
-        const result = this.reader(meta.dataAddress, IS_LITTLE_ENDIAN);
-        this.dataBus.copyWithin(meta.dataAddress, meta.dataAddress + this.wordSize, meta.dataAddress + meta.occupied * this.wordSize);
-        this.controlAdapter.setUint32(meta.headerAddress + OCCUPIED_OFFSET, meta.occupied - 1, IS_LITTLE_ENDIAN);
-
+        const result = pack.dataBus[0];
+        pack.dataBus.copyWithin(0, 1, pack.occupied);
+        pack.occupied--;
         return result;
     }
 
     /**
-     * Returns the first occupied element without removing it.
+     * Retorna o valor armazenado no primeiro slot do bloco.
      *
-     * @param {number} handler - Block handle.
-     * @returns {number|undefined} First occupied value or `undefined` if the
-     * block is empty.
-     * @throws {Error} If the handle is invalid or corrupted.
+     * A leitura não altera a ocupação. O método não verifica a flag borrowed.
+     *
+     * @param {number} handler Handler do bloco.
+     * @returns {number|bigint|undefined} Valor do primeiro slot.
+     * @throws {Error} Se o handler não existir.
      */
     head(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        if (meta.occupied === 0) return undefined;
-
-        return this.reader(meta.dataAddress, IS_LITTLE_ENDIAN);
+        return this.bus[handler].dataBus[0];
     }
 
-    // ========== RANDOM ACCESS ==========
+    // ========== ACESSO ALEATÓRIO ==========
 
     /**
-     * Checks if a value is present among the occupied elements of the block.
+     * Verifica se um valor está presente entre os elementos ocupados do bloco.
      *
-     * The search is performed directly on the auxiliary `TypedArray` and considers
-     * only the currently occupied range, not the entire reserved physical capacity.
+     * A busca é realizada diretamente sobre a `TypedArray` auxiliar e considera
+     * somente o intervalo atualmente ocupado, não toda a capacidade física
+     * reservada.
      *
-     * @param {number} handler - Block handle.
-     * @param {number} value - Value to search for.
-     * @returns {boolean} `true` if `value` is present among the occupied
-     * elements; otherwise, `false`.
-     * @throws {Error} If the handle is invalid or corrupted.
+     * @param {number} handler - Handler do bloco.
+     * @param {number} value - Valor a ser procurado.
+     * @returns {boolean} `true` se `value` estiver presente entre os elementos
+     * ocupados; caso contrário, `false`.
+     * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     has(handler, value) {
-        const meta = this.extractMetadata(handler, this.metadata);
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        if (meta.occupied === 0) return false;
-
-        const rawAddres = meta.dataAddress >>> this.wordShift;
-
-        return this.auxiliary.subarray(rawAddres, rawAddres + meta.occupied).includes(value);
+        const pack = this.bus[handler];
+        return pack.dataBus.subarray(0, pack.occupied).includes(value);
     }
 
     /**
-     * Locates the first occurrence of an element in the block's occupied sequence.
+     * Localiza a primeira ocorrência de um elemento na sequência ocupada do bloco.
      *
-     * The search is performed in ascending order of indices, using the `indexOf`
-     * operation of the underlying TypedArray. The search exclusively considers
-     * occupied elements, ignoring the block's unused capacity.
      *
-     * The starting search position can be specified by `fromIndex`,
-     * following TypedArray indexing rules.
-     *
-     * @param {number} handler - Block handle.
-     * @param {number|bigint} searchElement - Element to locate.
-     * @param {number} [fromIndex=0] - Index from which to start the search.
-     * @returns {number} Index of the first occurrence or `-1` if the
-     * element is not found or if the block is empty.
-     * @throws {Error} If the handle is invalid or corrupted.
+     * @param {number} handler - Handler do bloco.
+     * @param {number|bigint} searchElement - Elemento a ser localizado.
+     * @param {number} [fromIndex=0] - Índice a partir do qual a busca será iniciada.
+     * @returns {number} Índice da primeira ocorrência ou `-1` se o
+     * elemento não for encontrado ou se o bloco estiver vazio.
+     * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     indexOf(handler, searchElement, fromIndex = 0) {
-        const meta = this.extractMetadata(handler, this.metadata);
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        if (meta.occupied === 0) return -1;
-
-        const rawAddres = meta.dataAddress >>> this.wordShift;
-
-        return this.auxiliary.subarray(rawAddres, rawAddres + meta.occupied).indexOf(searchElement, fromIndex);
+        const pack = this.bus[handler];
+        return pack.dataBus.subarray(0, pack.occupied).indexOf(searchElement, fromIndex);
     }
 
     /**
-     * Locates the last occurrence of an element in the block's occupied sequence.
+     * Localiza a última ocorrência de um elemento na sequência ocupada do bloco.
      *
-     * The search is performed in descending order of indices, using the `lastIndexOf`
-     * operation of the underlying TypedArray. The search exclusively considers
-     * occupied elements, ignoring the block's unused capacity.
+     * Por padrão, a busca começa no último elemento ocupado.
      *
-     * The starting search position can be specified by `fromIndex`,
-     * following TypedArray indexing rules. By default, the search starts
-     * at the last occupied element.
-     *
-     * @param {number} handler - Block handle.
-     * @param {number|bigint} searchElement - Element to locate.
-     * @param {number} [fromIndex=-1] - Index from which to start the search.
-     * @returns {number} Index of the last occurrence or `-1` if the
-     * element is not found or if the block is empty.
-     * @throws {Error} If the handle is invalid or corrupted.
+     * @param {number} handler - Handler do bloco.
+     * @param {number|bigint} searchElement - Elemento a ser localizado.
+     * @param {number} [fromIndex=-1] - Índice a partir do qual a busca será iniciada.
+     * @returns {number} Índice da última ocorrência ou `-1` se o
+     * elemento não for encontrado ou se o bloco estiver vazio.
+     * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     lastIndexOf(handler, searchElement, fromIndex = -1) {
-        const meta = this.extractMetadata(handler, this.metadata);
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        if (meta.occupied === 0) return -1;
-
-        const rawAddres = meta.dataAddress >>> this.wordShift;
-
-        return this.auxiliary.subarray(rawAddres, rawAddres + meta.occupied).lastIndexOf(searchElement, fromIndex);
+        const pack = this.bus[handler];
+        return pack.dataBus.subarray(0, pack.occupied).lastIndexOf(searchElement, fromIndex);
     }
 
 
     /**
-    * Returns the occupied element at a zero-based index.
+    * Retorna o elemento ocupado em um índice baseado em zero.
     *
-    * Indices outside the range `[0, occupied)` are not considered an error and
-    * result in `undefined`.
+    * Índices fora do intervalo `[0, occupied)` não são considerados erro e
+    * resultam em `undefined`.
     *
-    * @param {number} handler - Block handle.
-    * @param {number} index - Zero-based index of the element.
-    * @returns {number|undefined} Value stored at the index or `undefined` if
-    * the index is outside the occupied region.
-    * @throws {Error} If the handle is invalid or corrupted.
+    * @param {number} handler - Handler do bloco.
+    * @param {number} index - Índice baseado em zero do elemento.
+    * @returns {number|undefined} Valor armazenado no índice ou `undefined` se
+    * o índice estiver fora da região ocupada.
+    * @throws {Error} Se o handler for inválido ou estiver corrompido.
     */
     get(handler, index) {
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        const meta = this.extractMetadata(handler, this.metadata);
+        const pack = this.bus[handler];
 
-        if (index < 0 || index >= meta.occupied) return undefined;
+        if (index < 0 || index >= pack.occupied) return undefined;
 
-        return this.reader(meta.dataAddress + index * this.wordSize, IS_LITTLE_ENDIAN);
+        return pack.dataBus[index];
     }
 
     /**
-     * Replaces the value stored at an occupied index.
+     * Substitui o valor armazenado em um índice ocupado.
      *
-     * The operation does not alter block occupancy. Indices outside the range
-     * `[0, occupied)` are ignored and result in `false`.
+     * A operação não altera a ocupação do bloco. Índices fora do intervalo
+     * `[0, occupied)` são ignorados e resultam em `false`.
      *
-     * @param {number} handler - Block handle.
-     * @param {number} index - Zero-based index of the element.
-     * @param {number} value - New value.
-     * @returns {boolean} `true` if the value was written; `false` if the index
-     * is outside the occupied region.
-     * @throws {Error} If the handle is invalid, corrupted, or the block is borrowed via withView().
+     * @param {number} handler - Handler do bloco.
+     * @param {number} index - Índice baseado em zero do elemento.
+     * @param {number} value - Novo valor.
+     * @returns {boolean} `true` se o valor foi gravado; `false` se o índice
+     * estiver fora da região ocupada.
+     * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco estiver emprestado por withView().
      */
     set(handler, index, value) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        if (meta.borrowed) throw new Error("Block is borrowed");
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        if (index < 0 || index >= meta.occupied) return false;
+        const pack = this.bus[handler];
 
-        this.writer(meta.dataAddress + index * this.wordSize, value, IS_LITTLE_ENDIAN);
+        if (pack.borrowed) {
+            throw new Error("Block is borrowed");
+        }
+
+        if (index < 0 || index >= pack.occupied) return false;
+
+        pack.dataBus[index] = value;
         return true;
     }
 
-    // ============= MISCELLANEOUS ===============
+    // ============= MISCELÂNEA ===============
 
     /**
-     * Zeroes block occupancy and fills its entire physical capacity with
-     * a single value.
+     * Zera a ocupação do bloco e preenche toda a sua capacidade física com
+     * um mesmo valor.
      *
-     * The fill covers all available slots, not just currently
-     * occupied elements. After the operation, the block is considered
-     * empty regardless of the value used for filling.
+     * O preenchimento abrange todos os slots disponíveis, não apenas os
+     * elementos atualmente ocupados. Após a operação, o bloco é considerado
+     * vazio independentemente do valor utilizado no preenchimento.
      *
-     * @param {number} handler - Block handle.
-     * @param {number} [value=0] - Value used to fill all slots.
+     * @param {number} handler - Handler do bloco.
+     * @param {number} [value=0] - Valor utilizado para preencher todos os slots.
      * @returns {void}
-     * @throws {Error} If the handle is invalid, corrupted, or the block is borrowed via withView().
+     * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco estiver emprestado por withView().
      */
     clear(handler, value = 0) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        if (meta.borrowed) throw new Error("Block is borrowed");
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        const slots = meta.byteCapacity / this.wordSize;
-        const rawAddress = meta.dataAddress >>> this.wordShift;
+        const pack = this.bus[handler];
 
-        this.auxiliary.fill(value, rawAddress, rawAddress + slots);
-        this.controlAdapter.setUint32(meta.headerAddress + OCCUPIED_OFFSET, 0, IS_LITTLE_ENDIAN);
+        if (pack.borrowed) {
+            throw new Error("Block is borrowed");
+        }
+
+        pack.dataBus.fill(value);
+        pack.occupied = 0;
     }
 
 
     /**
-     * Fills a range of block slots with a value.
+     * Preenche a view tipada usando os limites fornecidos.
      *
-     * The range uses zero-based indices and follows the convention
-     * `[start, end)`, therefore `start` is inclusive and `end` is exclusive.
-     * When `end` is not provided, filling extends to the end of the block's
-     * physical capacity.
+     * A operação delega o preenchimento a TypedArray.prototype.fill().
+     * Como end tem valor padrão null e é passado explicitamente, ele é
+     * convertido para zero pela API nativa; portanto, a chamada padrão
+     * normalmente não preenche elementos. Independentemente do intervalo,
+     * a implementação define a ocupação como o comprimento total da view.
      *
-     * Block occupancy becomes `end`, including when the filled range
-     * extends beyond previous occupancy.
-     *
-     * @param {number} handler - Block handle.
-     * @param {number} value - Value used for filling.
-     * @param {number} [start=0] - Initial index, inclusive.
-     * @param {number|null} [end=null] - Final index, exclusive. When
-     * omitted or `null`, uses the block's total capacity.
+     * @param {number} handler Handler do bloco.
+     * @param {number|bigint} value Valor usado no preenchimento.
+     * @param {number} [start=0] Índice inicial.
+     * @param {number} [end=pack.dataBus.length] Índice final exclusivo.
      * @returns {void}
-     * @throws {Error} If the handle is invalid, corrupted, or the block is borrowed via withView().
-     * @throws {RangeError} If `start` or `end` is outside capacity limits,
-     * or if `start > end`.
+     * @throws {Error} Se o handler não existir ou o bloco estiver emprestado.
      */
-    fill(handler, value, start = 0, end = null) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        if (meta.borrowed) throw new Error("Block is borrowed");
+    fill(handler, value, start = 0, end = undefined) {
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
 
-        const slots = meta.byteCapacity / this.wordSize;
-        const lastIndex = end ?? slots;
+        const pack = this.bus[handler];
+        if (pack.borrowed) throw new Error("Block is borrowed");
 
-        if (start > lastIndex) {
-            throw new RangeError(`start ${start} must be less or equal than end ${lastIndex}.`);
-        }
-        if (start < 0 || start > slots) {
-            throw new RangeError(`start ${start} out of range [0, ${slots}].`);
-        }
-        if (lastIndex < 0 || lastIndex > slots) {
-            throw new RangeError(`end ${lastIndex} out of range [0, ${slots}].`);
+        const finalEnd = end === undefined ? pack.dataBus.length : end;
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(finalEnd) || start < 0 || finalEnd < start || finalEnd > pack.dataBus.length) {
+            throw new RangeError("Invalid fill range");
         }
 
-        const rawAddress = meta.dataAddress >>> this.wordShift;
-        this.auxiliary.fill(value, rawAddress + start, rawAddress + lastIndex);
-        this.controlAdapter.setUint32(meta.headerAddress + OCCUPIED_OFFSET, lastIndex, IS_LITTLE_ENDIAN);
+        pack.dataBus.fill(value, start, finalEnd);
+        pack.occupied = Math.max(pack.occupied, finalEnd);
     }
 
     /**
-     * Fills all physical slots of the block with a value and marks the entire
-     * capacity as occupied.
+     * Preenche todos os slots físicos do bloco com um valor e marca toda a
+     * capacidade como ocupada.
      *
-     * Unlike `clear()`, this operation results in a fully occupied block.
+     * Diferentemente de `clear()`, a operação resulta em um bloco totalmente
+     * ocupado.
      *
-     * @param {number} handler - Block handle.
-     * @param {number} value - Value used for filling.
+     * @param {number} handler - Handler do bloco.
+     * @param {number} value - Valor utilizado no preenchimento.
      * @returns {void}
-     * @throws {Error} If the handle is invalid, corrupted, or the block is borrowed via withView().
+     * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco estiver emprestado por withView().
      */
     fillAll(handler, value) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        if (meta.borrowed) throw new Error("Block is borrowed");
+        if (!Object.hasOwn(this.bus, handler)) {
+            throw new Error("Invalid or corrupted handle");
+        }
 
-        const rawAddress = meta.dataAddress >>> this.wordShift;
-        const capacityElements = meta.byteCapacity / this.wordSize;
+        const pack = this.bus[handler];
 
-        this.auxiliary.fill(value, rawAddress, rawAddress + capacityElements);
-        this.controlAdapter.setUint32(meta.headerAddress + OCCUPIED_OFFSET, capacityElements, IS_LITTLE_ENDIAN);
+        if (pack.borrowed) {
+            throw new Error("Block is borrowed");
+        }
+
+        pack.dataBus.fill(value);
+        pack.occupied = pack.dataBus.length;
     }
 
     /**
-     * Copies elements from an `Array` or `TypedArray` to the beginning of the block.
+     * Copia os elementos de uma `Array` ou `TypedArray` para o início do bloco.
      *
-     * The copied quantity is limited by the block's capacity. Occupancy is
-     * updated to the greater value between previous occupancy and the quantity
-     * effectively copied; therefore, a call to `put()` does not reduce existing
-     * occupancy when receiving a smaller sequence.
+     * A quantidade copiada é limitada pela capacidade do bloco. A ocupação é
+     * atualizada para o maior valor entre a ocupação anterior e a quantidade
+     * efetivamente copiada; portanto, uma chamada a `put()` não reduz a
+     * ocupação existente quando recebe uma sequência menor.
      *
-     * For `Array`, only the first elements that fit are copied.
-     * For `TypedArray`, a source subarray is used without intermediate copying.
+     * Para `Array`, somente os primeiros elementos que couberem são copiados.
+     * Para `TypedArray`, é utilizado um subarray da origem sem cópia
+     * intermediária.
      *
-     * @param {number} handler - Block handle.
-     * @param {Array|TypedArray} data - Sequence of values to copy.
+     * @param {number} handler - Handler do bloco.
+     * @param {Array|TypedArray} data - Sequência de valores a copiar.
      * @returns {void}
-     * @throws {Error} If the handle is invalid, corrupted, or the block is borrowed via withView().
-     * @throws {TypeError} If `data` is neither an `Array` nor a `TypedArray`.
+     * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco estiver emprestado por withView().
+     * @throws {TypeError} Se `data` não for uma `Array` nem uma `TypedArray`.
      */
     put(handler, data) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        if (meta.borrowed) throw new Error("Block is borrowed");
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
 
-        const rawAddress = meta.dataAddress >>> this.wordShift;
-        const length = Math.min(1 << meta.capacityExponent >>> 0, data.length);
+        const pack = this.bus[handler];
+        if (pack.borrowed) throw new Error("Block is borrowed");
 
-        if (Array.isArray(data)) {
-            this.auxiliary.set(data.slice(0, length), rawAddress);
-        } else if (isTypedArray(data)) {
-            this.auxiliary.set(data.subarray(0, length), rawAddress);
-        } else {
-            const actual = data?.constructor?.name ?? (data === null ? 'null' : typeof data);
+        if (!Array.isArray(data) && !isTypedArray(data)) {
+            const actual = data?.constructor?.name ?? (data === null ? "null" : typeof data);
             throw new TypeError(`data must be Array or TypedArray, but ${actual} was given.`);
         }
 
-        this.controlAdapter.setUint32(meta.headerAddress + OCCUPIED_OFFSET, Math.max(length, meta.occupied), IS_LITTLE_ENDIAN);
+        const length = Math.min(pack.dataBus.length, data.length);
+
+        if (Array.isArray(data)) pack.dataBus.set(data.slice(0, length), 0);
+        else pack.dataBus.set(data.subarray(0, length), 0);
+
+        pack.occupied = Math.max(length, pack.occupied);
     }
 
     /**
-    * Returns a copy of the elements currently occupied by the block.
+    * Retorna uma cópia dos elementos atualmente ocupados pelo bloco.
     *
-    * The result is a `TypedArray` of the same type configured by
-    * `bucketSize`. Unoccupied physical capacity is not included in the result.
+    * O resultado é uma `TypedArray` do mesmo tipo configurado por
+    * `bucketSize`. A capacidade física não ocupada não é incluída no resultado.
     *
-    * The operation does not directly expose internal storage: the method
-    * uses `TypedArray.prototype.slice()`, producing a new view with
-    * independent storage.
+    * A operação não expõe diretamente o armazenamento interno:
+    * `TypedArray.prototype.slice()` produz uma cópia com armazenamento
+    * independente.
     *
-    * @param {number} handler - Block handle.
-    * @returns {TypedArray} Copy of elements occupied by the block. When
-    * the block is empty, returns an empty `TypedArray` of the configured type.
-    * @throws {Error} If the handle is invalid or corrupted.
+    * @param {number} handler - Handler do bloco.
+    * @returns {TypedArray} Cópia dos elementos ocupados pelo bloco. Quando
+    * o bloco está vazio, retorna uma `TypedArray` vazia do tipo configurado.
+    * @throws {Error} Se o handler for inválido ou estiver corrompido.
     */
     pick(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
 
-        const rawAddress = meta.dataAddress >>> this.wordShift;
-
-        if (meta.occupied === 0) {
-            return this.auxiliary.slice(rawAddress, rawAddress);
-        }
-
-        return this.auxiliary.slice(rawAddress, rawAddress + meta.occupied);
+        const pack = this.bus[handler];
+        return pack.dataBus.slice(0, pack.occupied);
     }
 
-    /**
-     * Executes a callback over a direct view of the block's occupied region.
+/**
+     * Executa um callback síncrono com subviews diretas de um ou mais blocos.
      *
-     * The view shares Balloc's internal storage and performs no copying.
-     * The block is protected against incompatible operations during the callback.
+     * Os argumentos contêm um ou mais handlers, seguidos por uma função.
+     * Cada view cobre somente os elementos ocupados e compartilha o
+     * armazenamento do bloco. Os blocos são marcados como emprestados durante
+     * a execução e liberados em finally, inclusive se o callback lançar
+     * uma exceção. Handlers repetidos não são aceitos.
      *
-     * The callback must be synchronous. The received view must not be stored,
-     * returned, or used after the callback terminates. This restriction
-     * also applies to subviews derived from the original view.
+     * As views não devem ser retidas nem usadas após o retorno do callback.
      *
-     * @param {number} handler - Block handle.
-     * @param {...(number|Function)} args - One or more block handles followed by the callback.
-     * @returns {*} Return value produced by the callback.
-     * @throws {TypeError} If no handle is provided or the callback is not a function.
-     * @throws {Error} If a handle is invalid, duplicated, or already borrowed.
+     * @param {...(number|Function)} args Handlers seguidos pelo callback.
+     * @returns {*} Valor retornado pelo callback.
+     * @throws {TypeError} Se faltar handler ou callback, ou se o último
+     * argumento não for uma função.
+     * @throws {Error} Se algum handler não existir, estiver duplicado
+     * ou já estiver emprestado.
      */
     withView(...args) {
         if (args.length < 2) throw new TypeError("At least one handler and one callback are required");
+
         const lastIndex = args.length - 1;
         const callback = args[lastIndex];
         if (typeof callback !== "function") throw new TypeError("callback must be a function");
@@ -1019,161 +684,155 @@ export default class Balloc {
 
         try {
             for (let i = 0; i < lastIndex; i++) {
-                const metadata = this.extractMetadata(args[i], this.metadata);
-                const headerAddr = metadata.headerAddress;
+                const handler = args[i];
 
+                if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
+                if (Object.hasOwn(lookup, handler)) throw new Error("Duplicate handler");
 
-                if (Object.hasOwn(lookup, headerAddr)) throw new Error("Duplicate handler");
-                if (metadata.borrowed) throw new Error("Block is already borrowed");
+                const pack = this.bus[handler];
+                if (pack.borrowed) throw new Error("Block is already borrowed");
 
-                this.controlBus[headerAddr + FLAGS_OFFSET] |= VIEW_LOCK;
-
-                const rawAddress = metadata.dataAddress >>> this.wordShift;
-                lookup[headerAddr] = true;
-                acquired.push(headerAddr);
-
-                views.push(this.auxiliary.subarray(rawAddress, rawAddress + metadata.occupied))
+                pack.borrowed = true;
+                lookup[handler] = true;
+                acquired.push(pack);
+                views.push(pack.dataBus.subarray(0, pack.occupied));
             }
+
             return callback(...views);
         } finally {
-            for (let i = 0; i < acquired.length; i++) {
-                this.controlBus[acquired[i] + FLAGS_OFFSET] &= ~VIEW_LOCK;
-            }
+            for (let i = 0; i < acquired.length; i++) acquired[i].borrowed = false;
         }
     }
-
-    // ======== CAPACITY IN SLOTS ==========
+    // ======== CAPACIDADE EM SLOTS ==========
 
     /**
-     * Returns the physical capacity of the block in bytes.
+     * Retorna a capacidade física do bloco em bytes.
      *
-     * Capacity corresponds to the space reserved for all slots in the
-     * block, regardless of how many elements are currently occupied.
+     * A capacidade corresponde ao espaço reservado para todos os slots do
+     * bloco, independentemente de quantos elementos estejam atualmente
+     * ocupados.
      *
-     * @param {number} handler - Block handle.
-     * @returns {number} Physical capacity of the block, in bytes.
-     * @throws {Error} If the handle is invalid or corrupted.
+     * @param {number} handler - Handler do bloco.
+     * @returns {number} Capacidade física do bloco, em bytes.
+     * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     byteSize(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        return meta.byteCapacity;
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
+        return this.bus[handler].dataBus.byteLength;
     }
 
     /**
-     * Returns the number of elements currently occupied in the block.
+     * Retorna a quantidade de elementos atualmente ocupados no bloco.
      *
-     * @param {number} handler - Block handle.
-     * @returns {number} Number of occupied elements.
-     * @throws {Error} If the handle is invalid or corrupted.
+     * @param {number} handler - Handler do bloco.
+     * @returns {number} Número de elementos ocupados.
+     * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     occupied(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        return meta.occupied;
-
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
+        return this.bus[handler].occupied;
     }
 
     /**
-     * Returns the block's capacity in number of elements.
+     * Retorna a capacidade do bloco em número de elementos.
      *
-     * The value corresponds to the total number of physically reserved slots,
-     * not the currently occupied quantity.
+     * O valor corresponde à quantidade total de slots fisicamente reservados,
+     * e não à quantidade atualmente ocupada.
      *
-     * @param {number} handler - Block handle.
-     * @returns {number} Total number of slots available in the block.
-     * @throws {Error} If the handle is invalid or corrupted.
+     * @param {number} handler - Handler do bloco.
+     * @returns {number} Número total de slots disponíveis no bloco.
+     * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     length(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        return 1 << meta.capacityExponent >>> 0;
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
+        return this.bus[handler].dataBus.length;
     }
 
     /**
-     * Checks if the memory block has reached its allocation capacity.
+     * Verifica se o bloco de memória atingiu sua capacidade de alocação.
      *
-     * A block is considered full when the number of occupied elements
-     * equals its total allocated capacity, leaving no positions available
-     * to store new elements.
+     * Um bloco é considerado cheio quando a quantidade de elementos ocupados
+     * é igual à sua capacidade total alocada, não restando posições disponíveis
+     * para armazenar novos elementos.
      *
-     * @param {number} handler - Block handle.
-     * @returns {boolean} `true` if the block is full; otherwise, `false`.
-     * @throws {Error} If the handle is invalid or corrupted.
+     * @param {number} handler - Handler do bloco.
+     * @returns {boolean} `true` se o bloco estiver cheio; caso contrário, `false`.
+     * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     isFull(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        return (1 << meta.capacityExponent >>> 0) - meta.occupied === 0;
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
+        const pack = this.bus[handler];
+        return pack.occupied === pack.dataBus.length;
     }
 
-    // ========== Operations between blocks=============
+    // ==========Operações entre blocos=============
 
     /**
-    * Copies occupied elements from one block to another.
-    *
-    * Copying starts at the first element of `source` and the first slot of
-    * `destination`. The quantity effectively copied is limited by the number of
-    * occupied elements in the source, the physical capacity of the destination, and the
-    * limit specified in `slots`.
-    *
-    * Destination occupancy is increased, when necessary, to cover the
-    * copied elements. Destination capacity is unchanged.
-    *
-    * The operation uses `Uint8Array.prototype.copyWithin()` on the `dataBus`,
-    * therefore the return value is the `Uint8Array` representing the data bus.
-    *
-    * @param {number} source - Source block handle.
-    * @param {number} destination - Destination block handle.
-    * @param {number} [slots=UNKNOWN] - Maximum number of elements to copy.
-    * `UNKNOWN` represents the sentinel value used not to impose an
-    * additional limit.
-    * @returns {Uint8Array} The `dataBus` after the operation.
-    * @throws {Error} If handles are invalid, corrupted,
-    * or the destination block is borrowed via withView().
-    */
+     * Copia elementos ocupados de um bloco para o início de outro.
+     *
+     * A quantidade copiada é o mínimo entre a ocupação da origem, a capacidade
+     * do destino e slots. A cópia usa TypedArray.prototype.set(), convertendo
+     * os valores conforme o tipo da view de destino. A ocupação do destino
+     * passa a ser o maior valor entre a ocupação anterior e a quantidade
+     * copiada.
+     *
+     * @param {number} source Handler do bloco de origem.
+     * @param {number} destination Handler do bloco de destino.
+     * @param {number} [slots=UNKNOWN] Limite máximo de elementos a copiar.
+     * @returns {TypedArray} View tipada do bloco de destino.
+     * @throws {Error} Se algum handler não existir ou o destino estiver emprestado.
+     */
     copy(source, destination, slots = UNKNOWN) {
-        /** @type {Metadata} */
-        const metaA = {};
-        /** @type {Metadata} */
-        const metaB = {};
+        if (!Object.hasOwn(this.bus, source)) throw new Error("Invalid or corrupted handle");
+        if (!Object.hasOwn(this.bus, destination)) throw new Error("Invalid or corrupted handle");
 
-        this.extractMetadata(source, metaA);
-        this.extractMetadata(destination, metaB);
-        if (metaB.borrowed) throw new Error("Block is borrowed");
+        const src = this.bus[source];
+        const dest = this.bus[destination];
 
-        const maxSlotsDest = Math.floor(metaB.byteCapacity / this.wordSize);
-        const slotsToCopy = Math.min(metaA.occupied, maxSlotsDest, slots);
-        const newOccupied = Math.max(metaB.occupied, slotsToCopy);
+        if (dest.borrowed) throw new Error("Block is borrowed");
 
-        this.controlAdapter.setUint32(metaB.headerAddress + OCCUPIED_OFFSET, newOccupied, IS_LITTLE_ENDIAN);
-        return this.dataBus.copyWithin(metaB.dataAddress, metaA.dataAddress, metaA.dataAddress + slotsToCopy * this.wordSize);
+        if (!Number.isSafeInteger(slots) || slots < 0) throw new RangeError("Invalid copy slot count");
+
+        const count = Math.min(src.occupied, dest.dataBus.length, slots);
+        dest.dataBus.set(src.dataBus.subarray(0, count), 0);
+        dest.occupied = Math.max(dest.occupied, count);
+
+        return dest.dataBus;
     }
 
     /**
-     * Copies a region of elements within the same block.
+     * Copia uma região de elementos dentro do próprio bloco.
      *
-     * Indices are zero-based and follow the semantics of
-     * `Array.prototype.copyWithin()`: `target` identifies the destination position,
-     * `start` the starting source position, and `length` the maximum quantity of
-     * elements to copy.
+     * Os índices são baseados em zero e seguem a semântica de
+     * `Array.prototype.copyWithin()`: `target` identifica a posição de destino,
+     * `start` a posição inicial da origem e `length` a quantidade máxima de
+     * elementos a copiar.
      *
-     * Negative indices are interpreted from the end of the block's capacity.
-     * After this normalization, indices are clamped to physical capacity.
-     * The copied quantity is also limited by effectively occupied elements
-     * and available space starting from `target`.
+     * Índices negativos são interpretados a partir do fim da capacidade do
+     * bloco. Após essa normalização, os índices são limitados à capacidade
+     * física. A quantidade copiada também é limitada pelos elementos
+     * efetivamente ocupados e pelo espaço disponível a partir de `target`.
      *
-     * The operation supports overlapping regions and can increase block occupancy
-     * when the destination range exceeds previous occupancy.
+     * A operação suporta regiões sobrepostas e pode aumentar a ocupação do
+     * bloco quando o intervalo de destino ultrapassar a ocupação atual.
      *
-     * @param {number} handler - Block handle.
-     * @param {number} target - Initial destination index.
-     * @param {number} start - Initial source index.
-     * @param {number} length - Maximum number of elements to copy.
-     * @returns {Uint8Array} The `dataBus` after the operation.
-     * @throws {Error} If the handle is invalid, corrupted, or the block is borrowed via withView().
+     * @param {number} handler - Handler do bloco.
+     * @param {number} target - Índice inicial do destino.
+     * @param {number} start - Índice inicial da origem.
+     * @param {number} length - Número máximo de elementos a copiar.
+     * @returns {Uint8Array} O `dataBus` após a operação.
+     * @throws {Error} Se o handler for inválido, estiver corrompido ou o bloco estiver emprestado por withView().
      */
     copyWithin(handler, target, start, length) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        if (meta.borrowed) throw new Error("Block is borrowed");
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
 
-        const slots = Math.floor(meta.byteCapacity / this.wordSize);
+        const pack = this.bus[handler];
+        if (pack.borrowed) throw new Error("Block is borrowed");
+
+        const slots = pack.dataBus.length;
+
+        if (![target, start, length].every(Number.isFinite)) throw new RangeError("Invalid copyWithin range");
+
         target = Math.trunc(target);
         start = Math.trunc(start);
         length = Math.trunc(length);
@@ -1184,436 +843,229 @@ export default class Balloc {
         target = Math.max(0, Math.min(target, slots));
         start = Math.max(0, Math.min(start, slots));
 
-        const maxRead = Math.max(0, meta.occupied - start);
-        const maxWrite = slots - target;
-        length = Math.max(0, Math.min(length, maxRead, maxWrite));
+        length = Math.max(0, Math.min(length, pack.occupied - start, slots - target));
 
-        if (length === 0) return this.dataBus;
+        if (length === 0) return pack.dataBus;
 
-        const targetAddress = meta.dataAddress + target * this.wordSize;
-        const sourceAddress = meta.dataAddress + start * this.wordSize;
-        const newOccupied = Math.max(meta.occupied, target + length);
+        pack.dataBus.copyWithin(target, start, start + length);
+        pack.occupied = Math.max(pack.occupied, target + length);
 
-        this.controlAdapter.setUint32(meta.headerAddress + OCCUPIED_OFFSET, newOccupied, IS_LITTLE_ENDIAN);
-
-        return this.dataBus.copyWithin(targetAddress, sourceAddress, sourceAddress + length * this.wordSize);
+        return pack.dataBus;
     }
 
     /**
-     * Appends occupied elements of `source` to the end of `target`.
+     * Acrescenta os elementos ocupados de `source` ao final de `target`.
      *
-     * The copied quantity is limited by the number of occupied elements in the
-     * source and remaining free space in the destination's capacity.
+     * A quantidade copiada é limitada pelo número de elementos ocupados na
+     * origem e pelo espaço livre restante na capacidade do destino.
      *
-     * The operation supports `target` and `source` referencing the same block.
-     * In this case, copying is performed over the block's own region and
-     * preserves `copyWithin()` overlap semantics.
+     * A operação suporta `target` e `source` referenciando o mesmo bloco.
+     * Nesse caso, a cópia é realizada sobre a própria região do bloco e
+     * preserva a semântica de sobreposição de `copyWithin()`.
      *
-     * @param {number} target - Handle of the block that will receive elements.
-     * @param {number} source - Handle of the block whose elements will be
-     * appended.
-     * @returns {number} Number of elements effectively appended.
-     * @throws {Error} If handles are invalid, corrupted,
-     * or the destination block is borrowed via withView().
+     * @param {number} target - Handler do bloco que receberá os elementos.
+     * @param {number} source - Handler do bloco cujos elementos serão
+     * acrescentados.
+     * @returns {number} Número de elementos efetivamente acrescentados.
+     * @throws {Error} Se os handlers forem inválidos, estiverem corrompidos
+     * ou o bloco de destino estiver emprestado por withView().
      */
     append(target, source) {
-        const metaTarget = {};
-        const metaSource = {};
+        if (!Object.hasOwn(this.bus, target)) throw new Error("Invalid or corrupted handle");
+        if (!Object.hasOwn(this.bus, source)) throw new Error("Invalid or corrupted handle");
 
-        this.extractMetadata(target, metaTarget);
-        this.extractMetadata(source, metaSource);
-        if (metaTarget.borrowed) throw new Error("Block is borrowed");
+        const dest = this.bus[target];
+        const src = this.bus[source];
 
+        if (dest.borrowed) throw new Error("Block is borrowed");
 
-        const available = metaTarget.byteCapacity / this.wordSize - metaTarget.occupied;
-        const count = Math.min(available, metaSource.occupied);
-
+        const count = Math.min(dest.dataBus.length - dest.occupied, src.occupied);
         if (count === 0) return 0;
 
-        const targetAddress = metaTarget.dataAddress + metaTarget.occupied * this.wordSize;
-        const sourceAddress = metaSource.dataAddress;
+        if (dest === src) {
+            dest.dataBus.copyWithin(dest.occupied, 0, count);
+        } else {
+            dest.dataBus.set(src.dataBus.subarray(0, count), dest.occupied);
+        }
 
-        this.dataBus.copyWithin(targetAddress, sourceAddress, sourceAddress + count * this.wordSize);
-
-        this.controlAdapter.setUint32(metaTarget.headerAddress + OCCUPIED_OFFSET, metaTarget.occupied + count, IS_LITTLE_ENDIAN);
-
+        dest.occupied += count;
         return count;
     }
 
     /**
-     * Creates an independent copy of a block.
+     * Cria uma cópia independente de um bloco.
      *
-     * The new block has the same physical capacity and occupancy as the
-     * original block. All bytes in the reserved region, including currently
-     * unoccupied positions, are copied.
+     * O tamanho da view original é passado a alloc() como tamanho em bytes.
+     * Para tipos com mais de um byte por elemento, a capacidade resultante
+     * pode ser menor que a original; nesse caso, set() pode lançar RangeError
+     * ao tentar copiar a view inteira. Os elementos da view são copiados,
+     * inclusive os que estão fora da região ocupada.
      *
-     * The new block receives a new handle and remains subject to normal
-     * allocation and recycling rules.
+     * O novo bloco recebe um handler próprio.
      *
-     * @param {number} handler - Handle of the block to be cloned.
-     * @returns {number} Handle of the new block.
-     * @throws {Error} If the handle is invalid or corrupted.
+     * @param {number} handler - Handler do bloco a ser clonado.
+     * @returns {number} Handler do novo bloco.
+     * @throws {Error} Se o handler for inválido ou estiver corrompido.
      */
     clone(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        const cloned = this.alloc(meta.byteCapacity / this.wordSize);
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
 
-        const cloneMeta = {};
-        this.extractMetadata(cloned, cloneMeta);
+        const pack = this.bus[handler];
+        const cloned = this.alloc(pack.dataBus.byteLength, pack.bucketType);
+        const clonePack = this.bus[cloned];
 
-        this.dataBus.copyWithin(cloneMeta.dataAddress, meta.dataAddress, meta.dataAddress + meta.byteCapacity);
-        this.controlAdapter.setUint32(cloneMeta.headerAddress + OCCUPIED_OFFSET, meta.occupied, IS_LITTLE_ENDIAN);
+        clonePack.dataBus.set(pack.dataBus);
+        clonePack.occupied = pack.occupied;
 
         return cloned;
     }
 
     /**
-     * Swaps the data regions associated with two blocks.
+     * Troca os objetos de bloco associados a dois handlers.
      *
-     * The operation swaps region addresses, capacities, and occupancies
-     * between headers. Handles remain unchanged:
-     * after the operation, each handle continues identifying its own
-     * header, but that header now describes the region previously
-     * belonging to the other block.
+     * A operação troca as referências armazenadas em bus; não copia dados
+     * nem altera os handlers numéricos. Após a troca, cada handler aponta
+     * para o objeto de bloco anteriormente associado ao outro handler.
      *
-     * No data is copied in the `dataBus`; only the metadata of the two
-     * headers is modified.
-     *
-     * @param {number} source - Handle of the first block.
-     * @param {number} target - Handle of the second block.
+     * @param {number} source Primeiro handler.
+     * @param {number} target Segundo handler.
      * @returns {void}
-     * @throws {Error} If handles are invalid, corrupted,
-     * or either block is borrowed via withView().
+     * @throws {Error} Se algum handler não existir ou qualquer bloco estiver
+     * emprestado.
      */
     swap(source, target) {
-        /** @type {Metadata} */
-        const metaA = {};
-        /** @type {Metadata} */
-        const metaB = {};
+        if (!Object.hasOwn(this.bus, source)) throw new Error("Invalid or corrupted handle");
+        if (!Object.hasOwn(this.bus, target)) throw new Error("Invalid or corrupted handle");
 
-        this.extractMetadata(source, metaA);
-        this.extractMetadata(target, metaB);
+        const packA = this.bus[source];
+        const packB = this.bus[target];
 
-        if (metaA.borrowed) throw new Error("Block is borrowed");
-        if (metaB.borrowed) throw new Error("Block is borrowed");
-        
+        if (packA.borrowed || packB.borrowed) throw new Error("Block is borrowed");
 
-        this.controlAdapter.setUint32(metaA.headerAddress + ADDRESS_OFFSET, metaB.dataAddress, IS_LITTLE_ENDIAN);
-        this.controlAdapter.setUint32(metaB.headerAddress + ADDRESS_OFFSET, metaA.dataAddress, IS_LITTLE_ENDIAN);
-
-        this.controlAdapter.setUint8(metaA.headerAddress + CAPACITY_OFFSET, metaB.capacityExponent);
-        this.controlAdapter.setUint8(metaB.headerAddress + CAPACITY_OFFSET, metaA.capacityExponent);
-
-        this.controlAdapter.setUint32(metaA.headerAddress + OCCUPIED_OFFSET, metaB.occupied, IS_LITTLE_ENDIAN);
-        this.controlAdapter.setUint32(metaB.headerAddress + OCCUPIED_OFFSET, metaA.occupied, IS_LITTLE_ENDIAN);
+        this.bus[source] = packB;
+        this.bus[target] = packA;
     }
 
 
-    // ============= SERIALIZATION ==============
+    // ============= SERIALIZAÇÃO ==============
 
     /**
-     * Serializes the content and metadata of a memory block.
+     * Serializa um bloco em um envelope CBOR versão 2.
      *
-     * The method extracts occupied block data via `pick()`,
-     * groups it alongside capacity and word type information
-     * into a data envelope, and encodes it using the CBOR format.
+     * O envelope contém o tipo de bucket, a capacidade em elementos,
+     * a ocupação e uma cópia dos elementos ocupados (payload). A codificação
+     * é realizada por encode() de cbor-x.
      *
-     * @param {number} handler - Handle of the block to be serialized.
-     * @returns {Uint8Array} A buffer containing the serialized block data.
-     * @throws {Error} If the handle is invalid or corrupted.
+     * @param {number} handler Handler do bloco.
+     * @returns {Uint8Array} Dados CBOR serializados.
+     * @throws {Error} Se o handler não existir ou os metadados de capacidade
+     * ou ocupação forem inconsistentes.
      */
     dump(handler) {
-        const meta = this.extractMetadata(handler, this.metadata);
-        const capacity = meta.capacityExponent;
-        const capacityElements = 2 ** capacity;
+        if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
 
-        if (!Number.isInteger(capacity) || capacity < 1 || capacity > 31 || meta.occupied > capacityElements) {
+        const pack = this.bus[handler];
+        const capacity = pack.dataBus.length;
+
+        if (!Number.isInteger(capacity) || capacity < 2 || capacity > 2 ** 31 || pack.occupied < 0 || pack.occupied > capacity) {
             throw new Error("Cannot serialize a block with invalid metadata");
         }
 
-        const payload = this.pick(handler);
-
-        if (payload.length !== meta.occupied || payload.constructor !== this.bucketArray) {
-            throw new Error("Cannot serialize a block with an invalid payload");
-        }
+        const payload = pack.dataBus.slice(0, pack.occupied);
 
         return encode({
-            v: 1,
-            wordType: this.wordType,
+            v: 2,
+            bucketType: pack.bucketType,
             capacity,
-            occupied: meta.occupied,
-            le: IS_LITTLE_ENDIAN,
+            occupied: pack.occupied,
             payload
         });
     }
 
     /**
-     * Restores a memory block from serialized data.
+     * Decodifica um envelope CBOR e recria o bloco serializado.
      *
-     * Decodes the CBOR envelope, validates whether the word type of the serialized
-     * data is compatible with the current allocator instance, and allocates
-     * a new block with the capacity required to accommodate the content.
-     * Then, original data and occupancy are restored in the new block.
+     * Aceita somente ArrayBuffer ou Uint8Array. Valida a estrutura do envelope,
+     * a versão 2, o tipo de bucket, a capacidade, a ocupação e o tipo e
+     * comprimento do payload. Se a instância tiver bucketSize fixado no
+     * construtor, o tipo serializado deverá corresponder a ele. A capacidade
+     * registrada em elementos é convertida para bytes antes da alocação.
      *
-     * @param {Uint8Array|ArrayBuffer} serialized - Buffer containing serialized data.
-     * @returns {number} Handle of the newly recreated block.
-     * @throws {Error} If the decoded data's word type differs from the allocator's configuration.
+     * @param {Uint8Array|ArrayBuffer} serialized Buffer com o envelope CBOR.
+     * @returns {number} Handler do bloco restaurado.
+     * @throws {TypeError} Se a entrada, o envelope ou o payload tiverem
+     * tipos ou estruturas inválidos.
+     * @throws {Error} Se a versão não for 2 ou o tipo de bucket divergir
+     * de bucketSize quando a instância possui um tipo padrão fixado.
+     * @throws {RangeError} Se a capacidade ou a ocupação forem inválidas.
      */
     load(serialized) {
         if (!(serialized instanceof ArrayBuffer) && !(serialized instanceof Uint8Array)) {
             throw new TypeError("serialized must be an ArrayBuffer or Uint8Array");
         }
 
-        const envelope = decode(serialized);
+        const envelope = decode(serialized instanceof ArrayBuffer ? new Uint8Array(serialized) : serialized);
 
         if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) {
             throw new TypeError("Invalid serialized block envelope");
         }
 
-        if (envelope.v !== 1) {
-            throw new Error(`Unsupported serialized block version: ${envelope.v}`);
+        if (envelope.v !== 2) throw new Error(`Unsupported serialized block version: ${envelope.v}`);
+
+        if (!BUCKET_MAPPING[envelope.bucketType]) throw new TypeError(`Unsupported bucket type: ${envelope.bucketType}`);
+        if (this.bucketSize !== null && envelope.bucketType !== this.bucketSize) {
+            throw new Error(`Can't load data, ${this.bucketSize} expected but ${envelope.bucketType} found.`);
         }
 
-        if (envelope.wordType !== this.wordType) {
-            throw new Error(`Can't load data, ${this.wordType} expected but ${envelope.wordType} found.`);
-        }
-
-        if (!Number.isInteger(envelope.capacity) || envelope.capacity < 1 || envelope.capacity > 31) {
+        if (!Number.isSafeInteger(envelope.capacity) || envelope.capacity < 2 || envelope.capacity > 2 ** 31) {
             throw new RangeError("Invalid serialized block capacity");
         }
 
-        const capacityElements = 2 ** envelope.capacity;
-
-        if (!Number.isSafeInteger(envelope.occupied) || envelope.occupied < 0 || envelope.occupied > capacityElements) {
+        if (!Number.isSafeInteger(envelope.occupied) || envelope.occupied < 0 || envelope.occupied > envelope.capacity) {
             throw new RangeError("Invalid serialized block occupancy");
-        }
-
-        if (typeof envelope.le !== "boolean") {
-            throw new TypeError("Invalid serialized endianness flag");
         }
 
         const payload = envelope.payload;
 
-        if (!isTypedArray(payload) || payload.constructor !== this.bucketArray || payload.length !== envelope.occupied) {
-            throw new TypeError(`Invalid payload: expected ${this.bucketType}Array with ${envelope.occupied} elements`);
+        const mapping = BUCKET_MAPPING[envelope.bucketType];
+        const TypedArray = globalThis[`${mapping.type}Array`];
+        const bytesPerElement = mapping.bits / 8;
+        if (!isTypedArray(payload) || payload.constructor !== TypedArray || payload.length !== envelope.occupied) {
+            throw new TypeError(`Invalid payload: expected ${mapping.type}Array with ${envelope.occupied} elements`);
         }
 
-        if (payload.BYTES_PER_ELEMENT !== this.wordSize || payload.byteLength !== envelope.occupied * this.wordSize) {
+        if (payload.BYTES_PER_ELEMENT !== bytesPerElement || payload.byteLength !== envelope.occupied * bytesPerElement) {
             throw new TypeError("Serialized payload has an invalid element size");
         }
 
-        const handler = this.alloc(capacityElements);
-        const meta = this.extractMetadata(handler, this.metadata);
-        this.put(handler, payload);
-        this.controlAdapter.setUint32(meta.headerAddress + OCCUPIED_OFFSET, envelope.occupied, IS_LITTLE_ENDIAN);
+        const handler = this.alloc(envelope.capacity * bytesPerElement, envelope.bucketType);
+        const pack = this.bus[handler];
+
+        pack.dataBus.set(payload);
+        pack.occupied = envelope.occupied;
 
         return handler;
     }
 
-    // ========== INTEGRATION AND DATA INGESTION ==========
+    // ========== INTEGRAÇÃO E INGESTÃO DE DADOS ========== 
 
     /**
-     * Loads data through a specialized adapter.
+     * Carrega dados delegando a operação a um adaptador.
      *
-     * The adapter receives this instance and uses its public API to allocate
-     * and populate the required blocks. Data organization and interpretation
-     * are the adapter's sole responsibility; Balloc only delegates the
-     * operation and returns the resulting handler.
+     * O adaptador deve expor uma função load(allocator). Ela é chamada
+     * sincronamente com a instância atual do Balloc, e seu valor de retorno
+     * é repassado diretamente.
      *
-     * The operation is synchronous. The adapter must complete ingestion before
-     * returning and is responsible for reverting its own allocations if
-     * loading fails.
-     *
-     * @param {FormatAdapter} adapter - Adapter implementing load(allocator).
-     * @returns {number} Handler returned by the adapter.
-     * @throws {TypeError} If the adapter does not implement load().
-     * @throws {Error} If the adapter rejects the subscribed infrastructure.
+     * @param {FormatAdapter} adapter Adaptador com load(allocator).
+     * @returns {*} Valor retornado por adapter.load(this).
+     * @throws {TypeError} Se o adaptador não existir ou load não for função.
      */
     loadData(adapter) {
         if (!adapter || typeof adapter.load !== "function") throw new TypeError("adapter must implement load(allocator)");
         return adapter.load(this);
     }
-    // ============= UTILITIES ==============
 
-    /**
-     * Prevents modification operations on a borrowed block.
-     *
-     * Checks the VIEW_LOCK flag in the header associated with the provided address.
-     *
-     * @param {number} headerAddress - Address of the header in controlBus.
-     * @returns {void}
-     * @throws {Error} If the block is borrowed via withView().
-     * @private
-     * @deprecated
-    */
-    assertNotBorrowed(headerAddress) {
-        if (this.controlBus[headerAddress + FLAGS_OFFSET] & VIEW_LOCK) {
-            throw new Error("Block is borrowed");
-        }
-    }
+    // ============= UTILITÁRIOS ==============
 
-    /**
-     * Prevents operations that replace or remap the dataBus
-     * while any segment is borrowed.
-     *
-     * @returns {void}
-     * @throws {Error} If any block is borrowed via withView().
-     * @private
-     */
-    assertNoActiveViews() {
-        for (let i = 0; i < this.controlPointer; i += HEADER_SIZE) {
-            if (this.controlBus[i + COOKIE_OFFSET] === 0) continue;
-            if (this.controlBus[i + FLAGS_OFFSET] & VIEW_LOCK) {
-                throw new Error("Cannot remap memory while a block is borrowed");
-            }
-        }
-    }
-
-    /**
-     * [INTERNAL USE]
-     * Decodes metadata associated with a handle.
-     *
-     * The handle is split into generation and header address. The cookie stored
-     * in the header is then recalculated to validate the combination; only after
-     * this validation are metadata read.
-     *
-     * Decoded fields are written to the `out` object, which is returned
-     * by the function itself. The object can be reused between calls to avoid
-     * new allocations.
-     *
-     * @param {number} handler - Handle to be decoded and validated.
-     * @param {Metadata} out - Object that will receive decoded metadata.
-     * @returns {Metadata} The same reference provided in `out`.
-     * @throws {Error} If the header cookie does not match the handle or
-     * if the handle does not identify a valid header.
-     * @private
-     */
-    extractMetadata(handler, out) {
-        out.generation = (handler / ROTATE_32BITS) & CLAMP_11BITS;
-        out.headerAddress = handler >>> 0;
-
-        const cookie = this.controlAdapter.getUint8(out.headerAddress + COOKIE_OFFSET);
-
-
-        if (cookie !== this.bakeCookie(out.headerAddress, out.generation)) {
-            throw new Error("Invalid or corrupted handle");
-        }
-
-        out.dataAddress = this.controlAdapter.getUint32(out.headerAddress + ADDRESS_OFFSET, IS_LITTLE_ENDIAN);
-        out.capacityExponent = this.controlAdapter.getUint8(out.headerAddress + CAPACITY_OFFSET);
-        out.byteCapacity = (1 << out.capacityExponent >>> 0) * this.wordSize;
-        out.occupied = this.controlAdapter.getUint32(out.headerAddress + OCCUPIED_OFFSET, IS_LITTLE_ENDIAN);
-        out.borrowed = this.controlAdapter.getUint32(out.headerAddress + FLAGS_OFFSET, IS_LITTLE_ENDIAN) & VIEW_LOCK;
-
-        return out;
-    }
-
-    /**
-     * [INTERNAL USE]
-     * Calculates a header's validation cookie.
-     *
-     * The cookie is derived from the header address and the 11 generation bits via
-     * fast hash.
-     * The result is reduced to 8 bits.
-     *
-     * The value zero is reserved as an invalid header indicator; therefore,
-     * when the calculation produces zero, the method returns `1`.
-     *
-     * The cookie does not constitute a cryptographic mechanism. Its purpose is
-     * to detect invalid, stale, or corrupted handles within the allocator's
-     * memory management model.
-     *
-     * @param {number} addr - Header address.
-     * @param {number} gen - Generation associated with the handle. Only the 11
-     * least significant bits are considered.
-     * @returns {number} 8-bit cookie in the range [1, 255].
-     * @private
-     */
-    bakeCookie(addr, gen) {
-        return (addr ^ (gen & 0x7FF * 0x9e3779b1)) & 0xff || 1;
-    }
-
-    /**
-     * Returns the number of regions currently stored in the recycling list.
-     *
-     * Each region corresponds to a freed block that could not be returned
-     * directly to the top of the `dataBus` and, therefore, remains available for
-     * reuse by a future allocation of identical capacity.
-     *
-     * @returns {number} Number of free regions kept in `recycle`.
-     */
-    recycleCount() {
-        let count = 0;
-
-        for (const [, page] of this.recycle) {
-            count += page[0];
-        }
-
-        return count;
-    }
-
-    /**
-     * Returns the total bytes belonging to regions currently stored in the
-     * recycling list.
-     *
-     * The value is calculated by summing each free region's capacity multiplied
-     * by the number of regions registered for that capacity.
-     *
-     * @returns {number} Number of bytes occupied by recyclable regions.
-     */
-    get recycleBytes() {
-        let total = 0;
-
-        for (const [capacity, page] of this.recycle) {
-            total += page[0] * capacity;
-        }
-
-        return total;
-    }
-
-    /**
-     * Returns the quantity of allocated bytes that do not belong to currently
-     * recyclable regions.
-     *
-     * The value is obtained by subtracting the bytes belonging to free regions
-     * kept in `recycle` from the total advance of `dataPointer`.
-     *
-     * @returns {number} Number of bytes associated with non-recyclable regions
-     * within the area already used by `dataBus`.
-     */
-    get allocatedBytes() {
-        return this.dataPointer - this.recycleBytes;
-    }
-
-    /**
-     * Returns the quantity of bytes not yet used at the top of the `dataBus`.
-     *
-     * This space corresponds to the region between `dataPointer` and the end of the
-     * capacity currently reserved for the buffer.
-     *
-     * @returns {number} Number of bytes available after `dataPointer`.
-     */
-    get unallocatedBytes() {
-        return this.size - this.dataPointer;
-    }
-
-    /**
-     * Returns the ratio between recyclable memory and the used heap area.
-     *
-     * The metric considers free regions kept in `recycle` as fragmentation
-     * and uses `dataPointer` as the denominator. When no bytes have been used
-     * by the heap, the result is zero.
-     *
-     * The value does not represent the fraction of the entire `dataBus` capacity, but
-     * specifically the proportion of recyclable bytes within the area already traversed
-     * by the bump pointer.
-     *
-     * @returns {number} Fragmentation ratio in the range [0, 1] under normal
-     * operating conditions.
-     */
-    get fragmentationRatio() {
-        if (this.dataPointer === 0) return 0;
-        return this.recycleBytes / this.dataPointer;
-    }
 
 }
