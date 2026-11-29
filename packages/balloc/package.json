@@ -1,12 +1,12 @@
 {
   "name": "balloc",
-  "version": "1.4.0",
+  "version": "2.0.0",
   "homepage": "https://github.com/AugustoVasques75/balloc",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/AugustoVasques75/balloc.git"
   },
-  "description": "Bump allocation memory allocator",
+  "description": "Allocation memory allocator",
   "main": "./src/en/balloc.mjs",
   "unpkg": "./src/en/balloc.js",
   "jsdelivr": "./src/en/balloc.js",

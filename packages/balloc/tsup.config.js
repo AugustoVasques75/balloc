@@ -1,6 +1,6 @@
 import { defineConfig } from 'tsup';
 
-const languages = ['en', 'ar', 'es', 'jp', 'pt', 'zh'];
+const languages = ['en'];
 
 export default defineConfig(
   languages.flatMap((lang) => [
