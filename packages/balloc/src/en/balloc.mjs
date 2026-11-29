@@ -251,7 +251,7 @@ export default class Balloc {
      *
      * @param {number} handler - Block handle.
      * @param {number} value - Value to insert.
-     * @returns {boolean} `true` se o valor foi inserido; `false` se o bloco
+     * @returns {boolean} `true` if the value was inserted; `false` if the block
      * if no space is available.
      * @throws {Error} If the handle is invalid or corrupted, or the block is borrowed by withView().
      * 
@@ -398,7 +398,7 @@ export default class Balloc {
      * @param {number} value - Value to search for.
      * @returns {boolean} `true` if `value` is present among the
      * occupied elements; otherwise, `false`.
-     * @throws {Error} Se o handler for inválido ou estiver corrompido.
+     * @throws {Error} If the handle is invalid or corrupted.
      */
     has(handler, value) {
         if (!Object.hasOwn(this.bus, handler)) {
@@ -417,8 +417,8 @@ export default class Balloc {
      * @param {number|bigint} searchElement - Element to find.
      * @param {number} [fromIndex=0] - Index from which the search starts.
      * @returns {number} Index of the first occurrence, or `-1` if the
-     * elemento não for encontrado ou se o block is empty.
-     * @throws {Error} Se o handler for inválido ou estiver corrompido.
+     * element is not found or the block is empty.
+     * @throws {Error} If the handle is invalid or corrupted.
      */
     indexOf(handler, searchElement, fromIndex = 0) {
         if (!Object.hasOwn(this.bus, handler)) {
@@ -438,8 +438,8 @@ export default class Balloc {
      * @param {number|bigint} searchElement - Element to find.
      * @param {number} [fromIndex=-1] - Index from which the search starts.
      * @returns {number} Index of the last occurrence, or `-1` if the
-     * elemento não for encontrado ou se o block is empty.
-     * @throws {Error} Se o handler for inválido ou estiver corrompido.
+     * element is not found or the block is empty.
+     * @throws {Error} If the handle is invalid or corrupted.
      */
     lastIndexOf(handler, searchElement, fromIndex = -1) {
         if (!Object.hasOwn(this.bus, handler)) {
@@ -461,7 +461,7 @@ export default class Balloc {
     * @param {number} index - Zero-based index of the element.
     * @returns {number|undefined} Value stored at the index, or `undefined` if
     * the index is outside the occupied region.
-    * @throws {Error} Se o handler for inválido ou estiver corrompido.
+    * @throws {Error} If the handle is invalid or corrupted.
     */
     get(handler, index) {
         if (!Object.hasOwn(this.bus, handler)) {
@@ -484,7 +484,7 @@ export default class Balloc {
      * @param {number} handler - Block handle.
      * @param {number} index - Zero-based index of the element.
      * @param {number} value - New value.
-     * @returns {boolean} `true` se o valor foi gravado; `false` se o índice
+     * @returns {boolean} `true` if the value was written; `false` if the index
      * is outside the occupied region.
      * @throws {Error} If the handle is invalid or corrupted, or the block is borrowed by withView().
      */
@@ -546,7 +546,7 @@ export default class Balloc {
      * the implementation sets occupancy to the view's total length.
      *
      * @param {number} handler Block handle.
-     * @param {number|bigint} value Valor usado no preenchimento.
+     * @param {number|bigint} value Value used to fill the view.
      * @param {number} [start=0] Starting index.
      * @param {number} [end=pack.dataBus.length] Exclusive end index.
      * @returns {void}
@@ -575,7 +575,7 @@ export default class Balloc {
      * occupied block.
      *
      * @param {number} handler - Block handle.
-     * @param {number} value - Valor utilizado no preenchimento.
+     * @param {number} value - Value used to fill the block.
      * @returns {void}
      * @throws {Error} If the handle is invalid or corrupted, or the block is borrowed by withView().
      */
@@ -644,7 +644,7 @@ export default class Balloc {
     * @param {number} handler - Block handle.
     * @returns {TypedArray} Copy of the elements occupied by the block. When
     * the block is empty, returns an empty `TypedArray` of the configured type.
-    * @throws {Error} Se o handler for inválido ou estiver corrompido.
+    * @throws {Error} If the handle is invalid or corrupted.
     */
     pick(handler) {
         if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
@@ -714,7 +714,7 @@ export default class Balloc {
      *
      * @param {number} handler - Block handle.
      * @returns {number} Physical capacity of the block, in bytes.
-     * @throws {Error} Se o handler for inválido ou estiver corrompido.
+     * @throws {Error} If the handle is invalid or corrupted.
      */
     byteSize(handler) {
         if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
@@ -725,8 +725,8 @@ export default class Balloc {
      * Returns the number of elements currently occupied in the block.
      *
      * @param {number} handler - Block handle.
-     * @returns {number} Número de elementos occupied.
-     * @throws {Error} Se o handler for inválido ou estiver corrompido.
+     * @returns {number} Number of occupied elements.
+     * @throws {Error} If the handle is invalid or corrupted.
      */
     occupied(handler) {
         if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
@@ -741,7 +741,7 @@ export default class Balloc {
      *
      * @param {number} handler - Block handle.
      * @returns {number} Total number of slots available in the block.
-     * @throws {Error} Se o handler for inválido ou estiver corrompido.
+     * @throws {Error} If the handle is invalid or corrupted.
      */
     length(handler) {
         if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
@@ -757,7 +757,7 @@ export default class Balloc {
      *
      * @param {number} handler - Block handle.
      * @returns {boolean} `true` if the block is full; otherwise, `false`.
-     * @throws {Error} Se o handler for inválido ou estiver corrompido.
+     * @throws {Error} If the handle is invalid or corrupted.
      */
     isFull(handler) {
         if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
@@ -819,7 +819,7 @@ export default class Balloc {
      * @param {number} handler - Block handle.
      * @param {number} target - Starting destination index.
      * @param {number} start - Starting source index.
-     * @param {number} length - Número máximo de elements to copy.
+     * @param {number} length - Maximum number of elements to copy.
      * @returns {Uint8Array} The `dataBus` after the operation.
      * @throws {Error} If the handle is invalid or corrupted, or the block is borrowed by withView().
      */
@@ -866,7 +866,7 @@ export default class Balloc {
      * @param {number} target - Handle of the block that will receive the elements.
      * @param {number} source - Handle of the block whose elements will be
      * appended.
-     * @returns {number} Número de elementos efetivamente appended.
+     * @returns {number} Number of elements actually appended.
      * @throws {Error} If the handles are invalid or corrupted
      * or the destination block is borrowed by withView().
      */
@@ -905,7 +905,7 @@ export default class Balloc {
      *
      * @param {number} handler - Handle of the block to clone.
      * @returns {number} Handle of the new block.
-     * @throws {Error} Se o handler for inválido ou estiver corrompido.
+     * @throws {Error} If the handle is invalid or corrupted.
      */
     clone(handler) {
         if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
