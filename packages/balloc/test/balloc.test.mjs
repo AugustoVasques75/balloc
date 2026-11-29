@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import Balloc from "../src/pt/balloc.mjs";
+import Balloc from "balloc";
 
 describe("Balloc 2.0.0", () => {
     describe("constructor and allocation", () => {
