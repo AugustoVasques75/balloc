@@ -10,22 +10,22 @@
 </head>
 <body>
     <canvas id="canvas"></canvas>
-    <script src="../../src/pt/balloc.js"></script>
+    <script src="../../src/en/balloc.js"></script>
     <script>
 
         const canvas = document.getElementById("canvas");
         const ctx = canvas.getContext("2d");
         const COUNT = 16384;
 
-        const INITIAL_BYTES = COUNT * 4 * 4; 
+        const MAX_BLOCK_BYTES = COUNT * Float32Array.BYTES_PER_ELEMENT + 1; 
 
         // Inicializa Balloc usando o tipo Ponto Flutuante de 32 bits
-        const memory = new Balloc(INITIAL_BYTES, "32f");
+        const memory = new Balloc(MAX_BLOCK_BYTES, "32f");
 
-        const posX = memory.alloc(COUNT);
-        const posY = memory.alloc(COUNT);
-        const velX = memory.alloc(COUNT);
-        const velY = memory.alloc(COUNT);
+        const posX = memory.alloc(COUNT * Float32Array.BYTES_PER_ELEMENT);
+        const posY = memory.alloc(COUNT * Float32Array.BYTES_PER_ELEMENT);
+        const velX = memory.alloc(COUNT * Float32Array.BYTES_PER_ELEMENT);
+        const velY = memory.alloc(COUNT * Float32Array.BYTES_PER_ELEMENT);
 
         memory.fill(posX, 0, 0, COUNT);
         memory.fill(posY, 0, 0, COUNT);

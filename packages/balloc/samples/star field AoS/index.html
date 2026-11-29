@@ -27,7 +27,7 @@
 <body>
     <canvas id="screen"></canvas>
 
-    <script src="../../src/pt/balloc.js"></script>
+    <script src="../../src/en/balloc.js"></script>
     <script>
 
         const canvas = document.getElementById("screen");
@@ -36,8 +36,8 @@
         const STRIDE = 5;
         const STAR_COUNT = 256;
 
-        const memory = new Balloc(STAR_COUNT * STRIDE * 4, "32u");
-        const stars = memory.alloc(STAR_COUNT * STRIDE);
+        const memory = new Balloc(STAR_COUNT * STRIDE * Uint32Array.BYTES_PER_ELEMENT + 1, "32u");
+        const stars = memory.alloc(STAR_COUNT * STRIDE * Uint32Array.BYTES_PER_ELEMENT);
 
         memory.fill(stars, 0, 0, STAR_COUNT * STRIDE);
 

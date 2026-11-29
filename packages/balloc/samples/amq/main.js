@@ -1,4 +1,4 @@
-import Balloc from "../../src/en/Balloc.mjs";
+import Balloc from "../../src/en/balloc.mjs";
 
 // --- Suas classes e funções de Hash / AMQ ---
 
@@ -17,7 +17,7 @@ function hash32(str) {
 }
 
 class BallocIndexedAMQ {
-    constructor(allocator = new Balloc(65535, `32u`), qBits = 16) {
+    constructor(allocator = new Balloc(65535, "32u"), qBits = 16) {
         if (!Number.isInteger(qBits) || qBits < 0 || qBits > 32) {
             throw new RangeError("qBits must be an integer in [0, 32]");
         }
@@ -108,7 +108,7 @@ class BallocIndexedAMQ {
         let handler = this.buckets.get(q);
 
         if (handler === undefined) {
-            handler = this.mem.alloc(2);
+            handler = this.mem.alloc(2 * Uint32Array.BYTES_PER_ELEMENT);
             this.mem.push(handler, r);
             this.buckets.set(q, handler);
             this.usedCount++;
@@ -233,7 +233,7 @@ async function runTest() {
     console.log(`Palavras únicas encontradas na página fonte: ${palavrasFonte.length}`);
 
     // Instancia o alocador e o filtro AMQ
-    const allocator = new Balloc(1048576, `32u`); // 1MB de capacidade inicial
+    const allocator = new Balloc(1048576, "32u"); // Limite de 1 MiB por bloco
     const baseAMQ = new BallocIndexedAMQ(allocator, 16);
     const filter = new StringAMQ(baseAMQ);
 

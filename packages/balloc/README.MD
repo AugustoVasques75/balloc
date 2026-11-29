@@ -1,470 +1,293 @@
-You can also find this documentation translated into other languages:
-| Idioma | Link |
+# Balloc
+
+**Balloc** is a typed memory-block allocator for JavaScript. It stores each allocation in its own `ArrayBuffer`, exposes blocks through numeric handles, and tracks the number of occupied elements separately from physical capacity.
+
+Version: **2.0.0**
+
+## Version 2.0.0: breaking change from 1.x
+
+**Balloc 2.0.0 is an architectural redesign and is not backward-compatible with the 1.x series. It is not a drop-in upgrade.** Applications written for 1.x must be reviewed and adapted before upgrading.
+
+The memory-management model has changed fundamentally:
+
+| Version 1.x | Version 2.0.0 |
 |---|---|
-| Arabic | [README.ar.md](README.ar.md) |
-| Chinese | [README.zh.md](README.zh.md) |
-| Spanish | [README.es.md](README.es.md) |
-| English | [README.en.md](README.en.md) |
-| Japanese | [README.jp.md](README.jp.md) |
-| Portuguese | [README.pt.md](README.pt.md) |
+| Shared heap managed by the allocator. | Each allocation owns an independent `ArrayBuffer`. |
+| Bump allocation and region-oriented memory management. | Independent blocks addressed by numeric handles. |
+| Allocation metadata and heap-oriented operations. | Per-block typed-array capacity and logical occupancy. |
+| Region recycling and heap compaction/garbage-collection workflows. | Explicit block lifecycle through `alloc()`, `realloc()`, `shrink()`, and `free()`. |
 
-# Balloc.js
+The public programming model has changed along with the storage architecture. Do not assume that 1.x methods, internal structures, handles, allocation assumptions, or existing application code map directly to the 2.0.0 API. In particular, code coupled to the former shared heap, metadata, allocation regions, recycling, or compaction must be redesigned around independent blocks and the 2.0.0 public API.
 
-## A bump allocation memory allocator for JavaScript.
+**Upgrade guidance:** treat the move from 1.x to 2.0.0 as a major migration. Review all Balloc integration points and adapt allocation, access, lifetime, and serialization logic to the 2.0.0 contracts before deploying. A package-version change alone is not a sufficient migration.
 
-**`Balloc`** is an incremental memory allocator based on bump allocation that maintains contiguous data blocks identified by compact numeric handles.
+## Migration from 1.x
 
-## Motivation
+See the [Balloc 1.x to 2.0.0 migration guide](./docs/MIGRATION%20%E2%80%94%20balloc.en.md) before upgrading an existing application.
 
-The JavaScript/Node.js ecosystem has historically lacked low-level infrastructure for efficient Big Data processing such as parsing, editing, and continuous indexing of large volumes of CSV files, logs, and time series data, while the vast majority of data libraries available in the ecosystem use naive models based on reference graphs and dynamic allocation of object instances (`new Node()`). These approaches impose severe limitations such as:
-* Heap and GC overhead, as the proliferation of millions of individual objects saturates V8's reference graph, causing unpredictable Garbage Collector pauses.
-* Lack of layout control (AoS vs. SoA), where libraries ignore data organization as Array of Structures (AoS) or Structure of Arrays (SoA), resulting in high fragmentation and poor utilization of the CPU's L1/L2/L3 cache.
-* Lack of primitives for building advanced storage engines such as Log-Structured Merge-trees, which require extremely high-throughput mutable write arenas followed by compacted immutability, something impractical on top of conventional JS abstractions.
+## Features
 
-Balloc was created to fill this engineering gap. It was conceived as a foundational memory allocation and low-abstraction dynamic arena management engine. By providing explicit control over contiguous memory layout through TypedArrays, Balloc provides the physical foundation required for the JavaScript ecosystem to support industrial-grade data structures such as LSM-Trees, MemTables, Quotient Filters, and Big Data processors, matching native approaches in C++, Rust, or Go in efficiency and predictability.
+- Typed storage backed by JavaScript `TypedArray` instances.
+- Numeric, monotonically increasing block handles. Handles are not reused after a block is freed.
+- Separate physical capacity and logical occupancy.
+- Stack, queue, and indexed access operations.
+- Explicit block resizing with `realloc()` and `shrink()`.
+- Scoped, zero-copy access through `withView()`.
+- Block copying, appending, cloning, and swapping.
+- CBOR serialization and restoration.
+- Synchronous data-ingestion adapters through `loadData()`.
 
-
-## Design
-
-As a low-abstraction memory allocation engine and dynamic arena manager, **`Balloc`** was designed to fit into the JavaScript runtime without competing with JavaScript's native high-level data structures (such as `Object`, `Map`, or `Array`), instead operating at the immediately lower layer to provide **deterministic, high-performance contiguous memory management** without overloading the environment's *Garbage Collector*.
-
-The allocator combines three mechanisms:
-
-```text
-                  ┌─────────────────┐
-                  │     Balloc      │
-                  └────────┬────────┘
-                           │
-          ┌────────────────┼────────────────┐
-          │                │                │
-          ▼                ▼                ▼
-     Bump allocation   Recycling       Compaction
-          │                │                │
-     Fast sequential  Reuse of freed regions  ReBump / gc()
-       sequencial      liberadas
-
-```
-
-* The bump allocator provides sequential allocation on top of `dataBus`.
-* The recycling system allows previously freed regions to be reused when their capacity matches a new allocation.
-* `gc()` performs explicit compaction when the *heap* contains fragmented free regions.
-
-This gives the allocator a simple memory model while maintaining explicit control over capacity, occupancy, recycling, and compaction, because `Balloc` separates the data block from the metadata block.
-
-```text
-                    Balloc
-                       │
-             ┌─────────┴─────────┐
-             │                   │
-          dataBus            controlBus
-             │                   │
-         conteúdo             headers
-
-```
-
-* `dataBus` contains the set of data blocks.
-
-
-* `controlBus` contains the set of fixed-size headers that serve as descriptors for the data blocks.
-
-Each block is externally identified by a 43-bit logical handle:
-
-```text
-┌───────────────────────┬───────────────────────────────┐
-│ generation — 11 bits  │ header address — 32 bits     │
-└───────────────────────┴───────────────────────────────┘
-
-```
-
-The handle itself does not directly contain the address of the data block. It identifies the block header, which in turn contains the data address, capacity, and block occupancy.
-
-The generation is used by the allocator's *cookie* validation mechanism to detect invalid, stale, or corrupted handles.
+Each block owns an independent `ArrayBuffer`. Balloc does not use a shared bump-allocation heap, region recycling, or a heap-compaction routine.
 
 ## Installation
 
-In Node.js, install the following NPM package:
+Node.js:
 
 ```bash
 npm install balloc
-
 ```
 
-In Bun, install:
+Bun:
 
 ```bash
 bun add balloc
-
 ```
 
-In Deno, install:
+Deno:
 
 ```bash
 deno add npm:balloc
-
 ```
 
-Using Yarn:
+Yarn:
 
 ```bash
 yarn add balloc
-
 ```
 
-In HTML, use the unpkg CDN:
+## Loading
 
-```text
-[https://unpkg.com/Balloc](https://unpkg.com/Balloc)
+### ES modules
 
+```js
+import Balloc from "balloc";
+
+const memory = new Balloc();
 ```
 
-Or use its localized docstring versions for some languages:
+### CommonJS
 
-```
-Arabic:    [https://unpkg.com/Balloc/src/ar/Balloc.mjs](https://unpkg.com/Balloc/src/ar/Balloc.mjs)
-English:   [https://unpkg.com/Balloc/src/en/Balloc.mjs](https://unpkg.com/Balloc/src/en/Balloc.mjs)
-Spanish: [https://unpkg.com/Balloc/src/es/Balloc.mjs](https://unpkg.com/Balloc/src/es/Balloc.mjs)
-Japanese:  [https://unpkg.com/Balloc/src/jp/Balloc.mjs](https://unpkg.com/Balloc/src/jp/Balloc.mjs)
-Chinese:   [https://unpkg.com/Balloc/src/zh/Balloc.mjs](https://unpkg.com/Balloc/src/zh/Balloc.mjs)
+```js
+const { Balloc } = require("balloc");
 
+const memory = new Balloc();
 ```
 
-Ou ainda utilize o CDN jsDelivr:
+### Browser
 
-```text
-[https://cdn.jsdelivr.net/npm/Balloc](https://cdn.jsdelivr.net/npm/Balloc)
+The package provides a browser bundle through the package CDN entry:
 
+```html
+<script src="https://unpkg.com/balloc"></script>
 ```
 
-CDNs with localization support:
-
-```
-Arabic:    [https://cdn.jsdelivr.net/npm/Balloc/src/ar/Balloc.mjs](https://cdn.jsdelivr.net/npm/Balloc/src/ar/Balloc.mjs)
-English:   [https://cdn.jsdelivr.net/npm/Balloc/src/en/Balloc.mjs](https://cdn.jsdelivr.net/npm/Balloc/src/en/Balloc.mjs)
-Spanish: [https://cdn.jsdelivr.net/npm/Balloc/src/es/Balloc.mjs](https://cdn.jsdelivr.net/npm/Balloc/src/es/Balloc.mjs)
-Japanese:  [https://cdn.jsdelivr.net/npm/Balloc/src/jp/Balloc.mjs](https://cdn.jsdelivr.net/npm/Balloc/src/jp/Balloc.mjs)
-Chinese:   [https://cdn.jsdelivr.net/npm/Balloc/src/zh/Balloc.mjs](https://cdn.jsdelivr.net/npm/Balloc/src/zh/Balloc.mjs)
-
-```
+The bundle exposes the allocator as `window.Balloc`.
 
 ## Basic usage
 
-ESM:
+The constructor accepts a maximum allocation size in bytes and an optional default element type.
 
 ```js
 import Balloc from "balloc";
 
 const memory = new Balloc();
-
-const handler = memory.alloc(100);
-
-memory.push(handler, 10);
-memory.push(handler, 20);
-memory.push(handler, 30);
-
-console.log(memory.length(handler));    
-console.log(memory.occupied(handler));  
-
-console.log(memory.pop(handler));       
-console.log(memory.pop(handler));      
-
-memory.free(handler);
-
-```
-
-CJS:
-
-```js
-const Balloc = require("balloc").default;
-
-const memory = new Balloc();
-
-const handler = memory.alloc(100);
+const handler = memory.alloc(64, "32u");
 
 memory.push(handler, 10);
 memory.push(handler, 20);
 memory.push(handler, 30);
 
-console.log(memory.length(handler));    
-console.log(memory.occupied(handler));  
-
-console.log(memory.pop(handler));       
-console.log(memory.pop(handler));      
+console.log(memory.occupied(handler)); // 3
+console.log(memory.length(handler));   // 16
+console.log(memory.pick(handler));     // Uint32Array [10, 20, 30]
 
 memory.free(handler);
-
 ```
 
-## Getting started
+The `alloc()` size is expressed in **bytes**. The resulting typed array contains as many elements as fit in that buffer. The default allocation size is 16 bytes and the default element type is `32u`.
 
-The constructor is:
+## Constructor
 
 ```js
-new Balloc(size, bucketSize, metadataSize)
-
+new Balloc(maxByteSize, bucketSize)
 ```
 
 | Parameter | Type | Default | Description |
-| --- | --- | --- | --- |
-| `size` | `number` | `65535` | Initial `dataBus` capacity in bytes |
-| `bucketSize` | `BucketType` | `32u` | Element size in bits |
-| `metadataSize` | `number` | `1024` | Initial `controlBus` capacity in bytes |
+|---|---|---:|---|
+| `maxByteSize` | `number` | `0x80000000` | Upper bound used to validate allocation sizes, in bytes. |
+| `bucketSize` | `BucketType | null` | `null` | Optional default element type. When set, it overrides the type passed to `alloc()`. |
 
-Example:
+`maxByteSize` must be a safe integer in the range `[2, 0x80000000]`.
 
-```js
-const memory = new Balloc();
+## Element types
 
-```
+The element type uses the format `[bit width][type]`:
 
-For 32-bit unsigned integer elements:
-
-```js
-const memory = new Balloc(65535, "32u");
-
-```
-
-`size` must be an integer in the range `[2, 0x80000000]`.
-
-`bucketSize` must be a `BucketType`, a string in the format `[size in bits][data type]`, with the following accepted values:
-
-| Signed Integer | Unsigned Integer | Float |
-| --- | --- | --- |
-| `8i` | `8u` |  |
-| `16i` | `16u` |  |
+| Signed integer | Unsigned integer | Floating point |
+|---|---|---|
+| `8i` | `8u` | — |
+| `16i` | `16u` | `16f` |
 | `32i` | `32u` | `32f` |
 | `64i` | `64u` | `64f` |
 
-*The half-precision type (`16f`), being a recent addition still undergoing consolidation in JavaScript specifications and runtimes, is not yet guaranteed to be supported by Balloc. Although the type is present in the library, its availability may be uncertain for use in your project.*
+These identifiers map to the corresponding JavaScript typed arrays: `Int8Array`, `Uint8Array`, `Int16Array`, `Uint16Array`, `Int32Array`, `Uint32Array`, `BigInt64Array`, `BigUint64Array`, `Float16Array`, `Float32Array`, and `Float64Array`.
 
-`metadataSize` must be an integer in the range `[16, 0x80000000]`.
+The runtime must provide the corresponding typed-array constructor for the selected type. The 64-bit integer types use `bigint` values.
 
-The allocation size of a block is rounded up to the smallest power of two capable of accommodating the requested number of elements.
-
-Por exemplo:
+## Allocation and capacity
 
 ```js
-const handler = memory.alloc(100);
-
+const handler = memory.alloc(size, bucketType);
 ```
 
-does not necessarily create a block with exactly 100 physical slots. The allocator reserves a capacity that is a power of two.
+| Argument | Type | Default | Description |
+|---|---|---:|---|
+| `size` | `number` | `16` | Allocation size in bytes. Must be aligned to the selected element width. |
+| `bucketType` | `BucketType` | `"32u"` | Element type used by the block, unless the constructor defines a default type. |
 
-Conceptually:
+Each successful allocation receives a new numeric handle. Handles increase monotonically and are not reused after `free()`.
 
-```text
-requested:   100 elements
-capacity:    128 elements
+Balloc distinguishes physical capacity from logical occupancy:
 
-```
-
-Physical capacity and logical occupancy are distinct:
-
-```text
-length(handler)     → physical capacity
-occupied(handler)   → occupied elements
-byteSize(handler)   → reserved physical bytes
-
-```
-
-This distinction allows a block to contain fewer occupied elements than its physical capacity.
-
-## API
-
-The fundamental lifecycle of a block is:
-
-```text
-alloc()
-   │
-   ├── acesso / modificação
-   │
-   ├── realloc()
-   ├── shrink()
-   │
-   └── free()
-          │
-          └── recycle
-
-```
-
-Balloc provides several data-view models for a block:
-
-* Stack
-
-
-* Queue
-
-
-* Array / Random Access
-
-
-The complete API documentation is available in the [`./docs`](./docs) directory and is available translated into several languages:
-
-| Idioma | Link |
+| Method | Meaning |
 |---|---|
-| Arabic | [./docs/API — balloc.ar.md](./docs/API%20—%20balloc.ar.md) |
-| Chinese | [./docs/API — balloc.zh.md](./docs/API%20—%20balloc.zh.md) |
-| Spanish | [./docs/API — balloc.es.md](./docs/API%20—%20balloc.es.md) |
-| English | [./docs/API — balloc.en.md](./docs/API%20—%20balloc.en.md) |
-| Japanese | [./docs/API — balloc.jp.md](./docs/API%20—%20balloc.jp.md) |
-| Portuguese | [./docs/API — balloc.pt.md](./docs/API%20—%20balloc.pt.md) |
+| `length(handler)` | Physical capacity in elements. |
+| `occupied(handler)` | Number of occupied elements. |
+| `byteSize(handler)` | Physical capacity in bytes. |
+| `isFull(handler)` | Whether occupancy equals physical capacity. |
+
+An allocation can have unused capacity. Operations that add elements update occupancy; reading or replacing an existing element does not.
+
+### Resizing and release
+
+| Method | Description |
+|---|---|
+| `realloc(handler, newSize)` | Replaces the block storage with a larger buffer. `newSize` is expressed in elements; when omitted, capacity doubles. |
+| `shrink(handler)` | Replaces the buffer with the smallest power-of-two capacity that can hold the occupied elements, with a minimum of two elements. If that capacity is not smaller than the current capacity, no change is made. |
+| `free(handler)` | Removes the block and invalidates its handle. |
+
+Resizing copies the occupied elements to the new buffer. A block cannot be resized or freed while it is borrowed by `withView()`.
+
+## Data operations
+
+### Stack
+
+| Method | Description |
+|---|---|
+| `push(handler, value)` | Adds an element at the end. Returns `false` if the block is full. |
+| `pop(handler)` | Removes and returns the last occupied element. Returns `undefined` when empty. |
+| `peek(handler)` | Reads the last occupied element without removing it. |
+
+### Queue
+
+| Method | Description |
+|---|---|
+| `nudge(handler, value)` | Inserts an element at the beginning, shifting occupied elements toward the end. Returns `false` if full. |
+| `pull(handler)` | Removes and returns the first element, shifting the remaining occupied elements toward the beginning. |
+| `head(handler)` | Reads the first slot without changing occupancy. |
+
+### Indexed access and search
+
+| Method | Description |
+|---|---|
+| `get(handler, index)` | Reads an occupied element. Returns `undefined` for an index outside the occupied range. |
+| `set(handler, index, value)` | Replaces an occupied element. Returns `false` when the index is outside the occupied range. |
+| `has(handler, value)` | Checks whether a value occurs in the occupied range. |
+| `indexOf(handler, value, fromIndex)` | Finds the first occurrence. |
+| `lastIndexOf(handler, value, fromIndex)` | Finds the last occurrence. |
+
+### Bulk operations
+
+| Method | Description |
+|---|---|
+| `clear(handler, value = 0)` | Fills the entire block and resets occupancy to zero. |
+| `fill(handler, value, start, end)` | Fills the specified range and updates occupancy to include its end. |
+| `fillAll(handler, value)` | Fills every slot and marks the entire block as occupied. |
+| `put(handler, data)` | Copies an `Array` or `TypedArray` to the beginning of the block, up to its capacity. |
+| `pick(handler)` | Returns a copy of the occupied elements as a typed array. |
+
+### Operations between blocks
+
+| Method | Description |
+|---|---|
+| `copy(source, destination, slots)` | Copies occupied elements from one block to another, up to the destination capacity and optional slot limit. |
+| `copyWithin(handler, target, start, length)` | Copies a range within the same block, supporting overlapping regions. |
+| `append(target, source)` | Appends as many occupied source elements as fit in the target block. Returns the number appended. |
+| `clone(handler)` | Creates an independent block containing a copy of the source block. |
+| `swap(source, target)` | Swaps the block objects associated with two handles without changing the handles. |
 
 
-The API methods are grouped by affinity into the following categories:
+### Data ingestion
 
-* Lifecycle
-* Data ingestion adapters
-* Stack operations
-* Queue operations
-* Array operations
-* Block interchange
-* Serialization
-* Diagnostics
-* Internal functions
-
-The following is a summary of these groups:
-
-### Data ingestion adapters
-
-`loadData(adapter)` delegates synchronous data ingestion to an adapter implementing the `FormatAdapter` contract. The adapter receives the allocator and returns the numeric handler for the primary block it loads.
-
-```ts
-interface FormatAdapter {
-    load(allocator: Balloc): number;
-}
-```
-
-The allocator does not manage adapter transactions. If an adapter allocates multiple blocks and a later operation fails, rollback of those allocations is the adapter's responsibility.
-
-Example:
+`loadData(adapter)` delegates synchronous ingestion to an adapter with a `load(allocator)` method. The adapter receives the current Balloc instance, performs its allocations through the public API, and its return value is passed through unchanged.
 
 ```js
-import Balloc from "balloc";
-
-const allocator = new Balloc(65535, "8u");
-const handler = allocator.loadData({
+const handler = memory.loadData({
     load(allocator) {
-        const handler = allocator.alloc(4);
-        allocator.put(handler, new Uint8Array([255, 0, 0, 255]));
-        return handler;
+        const block = allocator.alloc(4, "8u");
+        allocator.put(block, new Uint8Array([255, 0, 0, 255]));
+        return block;
     }
 });
 ```
 
-Format-specific adapters can be published independently. For example, `imagedata-adapter` ingests RGBA8 `ImageData` instances.
+Balloc does not manage adapter transactions. If an adapter creates multiple blocks and a later operation fails, cleanup of those allocations is the adapter's responsibility.
 
-### Lifecycle
+### Memory views
 
-| API | Description |
-| --- | --- |
-| `alloc()` | Allocate a block |
-| `realloc()` | Increase block capacity |
-| `shrink()` | Reduce block capacity to fit occupied elements |
-| `free()` | Free a block |
-| `gc()` | Compact the data heap |
+`withView()` provides synchronous, zero-copy access to the occupied elements of one or more blocks. The callback receives typed-array subviews that share the blocks' storage.
 
-
-### Stack operations
-
-| API | Description |
-| --- | --- |
-| `push()` | Add an element |
-| `pop()` | Remove the last element |
-| `peek()` | Read the last element |
-
-### Queue operations
-
-| API | Description |
-| --- | --- |
-| `nudge()` | Insert at the beginning |
-| `pull()` | Remove the first element |
-| `head()` | Read the first element |
-
-### Array operations
-
-| API | Description |
-| --- | --- |
-| `has()` | Search for a value |
-| `indexOf()` | Search for a value (first match) |
-| `lastIndexOf()` | Search for a value (last match) |
-| `get()` | Read an element |
-| `set()` | Write an element |
-| `clear()` | Clear occupancy and fill the block |
-| `fill()` | Fill a range |
-| `fillAll()` | Fill and occupy the entire block |
-| `put()` | Copy an array into a block |
-| `pick()` | Copy occupied elements out of a block |
-| `withView()` | Borrow a typed view over occupied elements |
-
-### Block interchange
-
-| API | Description |
-| --- | --- |
-| `copy()` | Copy between blocks |
-| `copyWithin()` | Copy within a block |
-| `append()` | Append one block to another |
-| `clone()` | Create an independent copy of the block |
-| `swap()` | Swap block regions |
-
-### Serialization
-
-| API | Description |
-| --- | --- |
-| `dump()` | Serialize the block contents as CBOR |
-| `load()` | Restore a block from serialized data |
-
-### Diagnostics
-
-| API | Description |
-| --- | --- |
-| `byteSize()` | Physical block size in bytes |
-| `occupied()` | Number of occupied elements |
-| `length()` | Physical element capacity |
-| `isFull()` | Check whether the block is completely occupied |
-| `recycleCount()` | Number of recyclable regions |
-| `recycleBytes` | Currently recyclable bytes |
-| `allocatedBytes` | Bytes associated with non-recycled regions |
-| `unallocatedBytes` | Space remaining after the bump pointer |
-| `fragmentationRatio` | Recycled bytes / used heap area |
-
-
-### Internal functions
-
-These are a special class of API primarily used internally by the allocator and generally not recommended for day-to-day code, as they may cause undocumented side effects. They are intended for library extensions and modifications where a thorough understanding of the Balloc source code is essential.
-
-```text
-Recirculation
-├── recyclePush()
-└── recyclePop()
-
-Growth
-├── grow()
-└── headerGrow()
-
-Validation / metadata
-├── extractMetadata()
-└── bakeCookie()
-
+```js
+memory.withView(handler, view => {
+    view[0] = 42;
+    view[1] = 84;
+});
 ```
 
-`recyclePush()` inserts a free block into the recycling list.
+Multiple blocks can be borrowed in one call. The callback receives one view per handle, in argument order:
 
-`recyclePop()` removes a free block from the recycling list and returns it.
+```js
+memory.withView(source, target, (sourceView, targetView) => {
+    targetView.set(sourceView.subarray(0, targetView.length));
+});
+```
 
-`grow()` expands `dataBus` when the current region can no longer satisfy additional allocations.
+Borrowing is scoped to the synchronous callback. Balloc releases the borrow in a `finally` block, including when the callback throws. Do not retain, return, or use a borrowed view after the callback finishes. An asynchronous callback does not extend the borrow until its promise settles.
 
-`headerGrow()` expands `controlBus` when additional headers are required.
+Operations that could invalidate or structurally modify a borrowed block are rejected while the callback is running.
 
-`extractMetadata()` decodes and validates a handle and extracts its associated metadata.
+## Serialization
 
-`bakeCookie()` calculates a validation cookie used by the handle validation mechanism.
+`dump(handler)` serializes a block into a CBOR version 2 envelope. The envelope stores the bucket type, capacity, occupancy, and occupied payload.
 
-## 💖 Donations / Support
+`load(serialized)` accepts an `ArrayBuffer` or `Uint8Array`, validates the envelope, and creates a new block. If the allocator was constructed with a fixed `bucketSize`, the serialized block must use the same type.
+
+```js
+const encoded = memory.dump(handler);
+const restoredHandler = memory.load(encoded);
+```
+
+## API reference
+
+The TypeScript declarations are available at [`types/en/balloc.d.mts`](./types/en/balloc.d.mts). The implementation is available at [`src/en/balloc.mjs`](./src/en/balloc.mjs).
+
+## Donations / Support
 
 If you like this project and want to support its development:
 
 | Pix QR Code | Copy-and-Paste / Random Key |
 | :---: | :--- |
-| ![Pix QR Code](https://raw.githubusercontent.com/AugustoVasques75/balloc/main/packages/balloc/img/pix.png) | **Random Key:**<br>`e87d773a-0b97-4410-8fc3-f7ec04cce6a2` |
+| ![Pix QR Code](https://raw.githubusercontent.com/AugustoVasques75/balloc/main/packages/balloc/img/pix.png) | **Random Key:** `e87d773a-0b97-4410-8fc3-f7ec04cce6a2` |
 
 ## License
 

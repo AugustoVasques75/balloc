@@ -10,7 +10,7 @@
 </head>
 <body>
     <canvas id="canvas"></canvas>
-    <script src="../../src/pt/balloc.js"></script>
+    <script src="../../src/en/balloc.js"></script>
     <script>
         const canvas = document.getElementById("canvas");
         const ctx = canvas.getContext("2d");
@@ -25,19 +25,19 @@
 
         const MAX_BODIES = 41;
 
-        const INITIAL_BYTES = MAX_BODIES * 10 * 4;
-        const memory = new Balloc(INITIAL_BYTES, "32f");
+        const MAX_BLOCK_BYTES = MAX_BODIES * Float32Array.BYTES_PER_ELEMENT + 1;
+        const memory = new Balloc(MAX_BLOCK_BYTES, "32f");
 
-        const posX = memory.alloc(MAX_BODIES);
-        const posY = memory.alloc(MAX_BODIES);
-        const oldX = memory.alloc(MAX_BODIES);
-        const oldY = memory.alloc(MAX_BODIES);
-        const angle = memory.alloc(MAX_BODIES);
-        const oldAngle = memory.alloc(MAX_BODIES);
-        const invMass = memory.alloc(MAX_BODIES);
-        const invInertia = memory.alloc(MAX_BODIES);
-        const sizeX = memory.alloc(MAX_BODIES);
-        const sizeY = memory.alloc(MAX_BODIES);
+        const posX = memory.alloc(MAX_BODIES * Float32Array.BYTES_PER_ELEMENT);
+        const posY = memory.alloc(MAX_BODIES * Float32Array.BYTES_PER_ELEMENT);
+        const oldX = memory.alloc(MAX_BODIES * Float32Array.BYTES_PER_ELEMENT);
+        const oldY = memory.alloc(MAX_BODIES * Float32Array.BYTES_PER_ELEMENT);
+        const angle = memory.alloc(MAX_BODIES * Float32Array.BYTES_PER_ELEMENT);
+        const oldAngle = memory.alloc(MAX_BODIES * Float32Array.BYTES_PER_ELEMENT);
+        const invMass = memory.alloc(MAX_BODIES * Float32Array.BYTES_PER_ELEMENT);
+        const invInertia = memory.alloc(MAX_BODIES * Float32Array.BYTES_PER_ELEMENT);
+        const sizeX = memory.alloc(MAX_BODIES * Float32Array.BYTES_PER_ELEMENT);
+        const sizeY = memory.alloc(MAX_BODIES * Float32Array.BYTES_PER_ELEMENT);
 
         memory.fill(posX, 0, 0, MAX_BODIES);
         memory.fill(posY, 0, 0, MAX_BODIES);
