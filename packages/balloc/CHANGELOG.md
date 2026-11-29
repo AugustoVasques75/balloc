@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-11-29
+
+### Fixed
+- Standardized allocation capacities and limits on element counts. `alloc()` now uses the same unit as `realloc()`, `length()`, and `occupied()`.
+- Converted element counts to byte lengths only when creating backing `ArrayBuffer` instances.
+- Corrected cloning and deserialization to pass element capacities to `alloc()`.
+- Corrected API declarations, migration guidance, and allocation tests to use element units consistently.
+
+### Compatibility
+- `byteSize()` remains an explicitly named diagnostic that reports the backing buffer's physical length in bytes; it is not an allocation-capacity argument.
+
 ## [2.0.0] - 2026-11-29
 
 ### Added

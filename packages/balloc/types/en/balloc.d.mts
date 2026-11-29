@@ -23,7 +23,7 @@ export type FormatAdapter = {
  * in a handler-indexed registry and tracks each block's occupancy.
  */
 export default class Balloc {
-    maxByteSize: number;
+    maxSize: number;
     bucketSize: BucketType | null;
     bus: any;
     lastHandler: number;
@@ -36,7 +36,7 @@ export default class Balloc {
      * when alloc() is called.
      *
      * @param {number|null} [size=0x80000000] Limit used to validate
-     * the size requested by alloc(). Must be a safe integer
+     * the maximum allocation capacity in elements. Must be a safe integer
      * between 2 and 0x80000000.
      * @param {BucketType|null} [bucketSize=null] Default bucket type.
      * When set, it takes precedence over bucketType in alloc().
@@ -46,16 +46,15 @@ export default class Balloc {
     /**
      * Allocates a memory block and returns its handle.
      *
-     * size specifies the ArrayBuffer size in bytes. The typed view is
-     * selected by bucketType and contains the number of elements
-     * that fit this buffer size. If the instance has
-     * bucketSize set, it takes precedence over bucketType.
+     * size specifies the allocation capacity in elements. The ArrayBuffer
+     * size is calculated internally from the selected bucket type. If the
+     * instance has bucketSize set, it takes precedence over bucketType.
      *
      * Each allocation receives a monotonic handle that is never reused. The identifier
      * space is limited to 32 unsigned bits.
      *
-     * @param {number} [size=16] ArrayBuffer size in bytes. Must be
-     * a safe integer greater than or equal to 2 and less than maxByteSize.
+     * @param {number} [size=16] Allocation capacity in elements. Must be
+     * a safe integer greater than or equal to 2 and less than maxSize.
      * @param {BucketType} [bucketType="32u"] Typed view type.
      * @returns {number} Handle of the allocated block.
      * @throws {RangeError} If the bucket type or size is invalid.
@@ -65,7 +64,7 @@ export default class Balloc {
      * Replaces a block's storage with a buffer of greater capacity.
      *
      * newSize is expressed in elements. If omitted or null, the capacity
-     * doubles; the result is capped by maxByteSize converted to
+     * doubles; the result is capped by maxSize converted to
      * elements according to BYTES_PER_ELEMENT. The occupied elements are
      * copied to the new buffer.
      *
@@ -440,7 +439,7 @@ export default class Balloc {
     /**
      * Creates an independent copy of a block.
      *
-     * The original view size is passed to alloc() as a size in bytes.
+     * The original view length is passed to alloc() as a capacity in elements.
      * For types with more than one byte per element, the resulting capacity
      * may be smaller than the original; in that case, set() may throw a RangeError
      * when attempting to copy the entire view. The view's elements are copied,

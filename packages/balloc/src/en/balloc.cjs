@@ -60,7 +60,7 @@ var Balloc = class {
     if (bucketSize !== null && !BUCKET_MAPPING[bucketSize]) {
       throw new RangeError(`bucketSize must be in ([ 8 || 16 || 32 || 64][ u || i ]) || ([ 16 || 32 || 64][ f ]) but I found ${bucketSize}`);
     }
-    this.maxByteSize = size;
+    this.maxSize = size;
     this.bucketSize = bucketSize;
     this.bus = /* @__PURE__ */ Object.create(null);
     this.lastHandler = 0;
@@ -77,7 +77,7 @@ var Balloc = class {
    * space is limited to 32 unsigned bits.
    *
    * @param {number} [size=16] ArrayBuffer size in bytes. Must be
-   * a safe integer greater than or equal to 2 and less than maxByteSize.
+   * a safe integer greater than or equal to 2 and less than maxSize.
    * @param {BucketType} [bucketType="32u"] Typed view type.
    * @returns {number} Handle of the allocated block.
    * @throws {RangeError} If the bucket type or size is invalid.
@@ -87,10 +87,10 @@ var Balloc = class {
     if (!BUCKET_MAPPING[bucketType]) {
       throw new RangeError(`bucketSize must be in ([ 8 || 16 || 32 || 64][ u || i ]) || ([ 16 || 32 || 64][ f ]) but I found ${bucketType}`);
     }
-    if (!Number.isSafeInteger(size) || size < 2 || size >= this.maxByteSize || size % (BUCKET_MAPPING[bucketType].bits / 8) !== 0) throw new RangeError(`Parameter size must be an aligned integer in range [2, ${this.maxByteSize}) for ${bucketType}`);
+    if (!Number.isSafeInteger(size) || size < 2 || size >= this.maxSize) throw new RangeError(`Parameter size must be an aligned integer in range [2, ${this.maxSize}) for ${bucketType}`);
     if (this.lastHandler >= 4294967295) throw new RangeError("Handler space exhausted");
     const newHandler = ++this.lastHandler;
-    const dataBuffer = new ArrayBuffer(size);
+    const dataBuffer = new ArrayBuffer(size * (BUCKET_MAPPING[bucketType].bits / 8));
     const dataBus = new globalThis[`${BUCKET_MAPPING[bucketType].type}Array`](dataBuffer);
     const newPack = this.bus[newHandler] = /* @__PURE__ */ Object.create(null);
     newPack.bucketType = bucketType;
@@ -104,7 +104,7 @@ var Balloc = class {
    * Replaces a block's storage with a buffer of greater capacity.
    *
    * newSize is expressed in elements. If omitted or null, the capacity
-   * doubles; the result is capped by maxByteSize converted to
+   * doubles; the result is capped by maxSize converted to
    * elements according to BYTES_PER_ELEMENT. The occupied elements are
    * copied to the new buffer.
    *
@@ -121,7 +121,7 @@ var Balloc = class {
     if (pack.borrowed) throw new Error("Block is borrowed");
     const oldCapacity = pack.dataBus.length;
     if (newSize !== null && (!Number.isSafeInteger(newSize) || newSize <= oldCapacity)) throw new RangeError("Invalid reallocation size");
-    const maxCapacity = Math.floor((this.maxByteSize - 1) / pack.dataBus.BYTES_PER_ELEMENT);
+    const maxCapacity = this.maxSize - 1;
     const newCapacity = Math.min(newSize ?? oldCapacity * 2, maxCapacity);
     if (newCapacity <= oldCapacity) throw new RangeError("Invalid reallocation size");
     const newBuffer = new ArrayBuffer(newCapacity * pack.dataBus.BYTES_PER_ELEMENT);
@@ -751,7 +751,7 @@ var Balloc = class {
   clone(handler) {
     if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
     const pack = this.bus[handler];
-    const cloned = this.alloc(pack.dataBus.byteLength, pack.bucketType);
+    const cloned = this.alloc(pack.dataBus.length, pack.bucketType);
     const clonePack = this.bus[cloned];
     clonePack.dataBus.set(pack.dataBus);
     clonePack.occupied = pack.occupied;
@@ -854,7 +854,7 @@ var Balloc = class {
     if (payload.BYTES_PER_ELEMENT !== bytesPerElement || payload.byteLength !== envelope.occupied * bytesPerElement) {
       throw new TypeError("Serialized payload has an invalid element size");
     }
-    const handler = this.alloc(envelope.capacity * bytesPerElement, envelope.bucketType);
+    const handler = this.alloc(envelope.capacity, envelope.bucketType);
     const pack = this.bus[handler];
     pack.dataBus.set(payload);
     pack.occupied = envelope.occupied;

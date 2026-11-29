@@ -28,7 +28,7 @@ Creates an allocator instance. The constructor stores the allocation-size limit 
 
 | Parameter | Type | Default | Description |
 |---|---|---:|---|
-| `size` | `number \| null` | `null` | Maximum permitted allocation size, in bytes. `null` is normalized to `0x80000000`. |
+| `size` | `number \| null` | `null` | Maximum permitted allocation capacity, in elements. `null` is normalized to `0x80000000`. |
 | `bucketSize` | `BucketType \| null` | `null` | Optional default type for all blocks allocated by this instance. |
 
 Validation:
@@ -37,7 +37,7 @@ Validation:
 - A non-null `bucketSize` must be one of the supported bucket identifiers.
 - Invalid values throw `RangeError`.
 
-The configured `size` is stored as `maxByteSize`. It is an upper bound used by allocation methods; it is not the size of a preallocated heap. Allocation requests must be strictly smaller than this limit.
+The configured `size` is stored as `maxSize`. It is an upper bound used by allocation methods; it is not the size of a preallocated heap. Allocation requests must be strictly smaller than this limit.
 
 Example:
 
@@ -69,7 +69,7 @@ The selected typed-array constructor must exist in the JavaScript runtime. In pa
 
 The 64-bit integer types read and write JavaScript `bigint` values. The other listed types use JavaScript `number` values.
 
-Capacity is expressed in **elements** by `length()` and in **bytes** by `byteSize()`. The `alloc()` size argument is in bytes, whereas the `realloc()` size argument is in elements.
+Allocation capacities and indices are expressed in **elements** throughout the public API. `byteSize()` is a diagnostic measurement of the backing buffer's physical byte length, not an allocation-size argument.
 
 ## 3. Block lifecycle
 
@@ -79,15 +79,14 @@ Allocates a block with its own `ArrayBuffer` and returns a numeric handle.
 
 | Parameter | Type | Default | Description |
 |---|---|---:|---|
-| `size` | `number` | `16` | Buffer size in bytes. |
+| `size` | `number` | `16` | Capacity in elements. |
 | `bucketType` | `BucketType` | `"32u"` | Element type for the block. Overridden by the constructor's non-null `bucketSize`. |
 
 Validation and allocation rules:
 
 - The effective bucket type must be supported.
-- `size` must be a safe integer, at least 2, and strictly less than the instance's `maxByteSize`.
-- `size` must be divisible by the element width in bytes. For example, a `"32u"` allocation must have a byte size divisible by 4.
-- The typed-array capacity is `size / bytesPerElement`; no power-of-two rounding is performed.
+- `size` must be a safe integer, at least 2, and strictly less than the instance's `maxSize`.
+- `size` is the exact typed-array capacity in elements; byte conversion is internal.
 - Invalid type or size throws `RangeError`.
 - If the unsigned 32-bit handle space is exhausted, allocation throws `RangeError`.
 
@@ -98,7 +97,7 @@ Returns: `number`, the new handle.
 Example:
 
 ```js
-const handler = memory.alloc(64, "16u");
+const handler = memory.alloc(32, "16u");
 // 32 elements, each 2 bytes
 ```
 
@@ -111,11 +110,7 @@ Replaces the block's buffer with a larger buffer and copies the occupied element
 | `handler` | `number` | — | Handle of the block to resize. |
 | `newSize` | `number \| null` | `null` | Requested new capacity in **elements**. If null, the current capacity is doubled. |
 
-The requested capacity must be a safe integer greater than the current capacity when explicitly supplied. The effective capacity is capped at the largest element count whose byte size is strictly less than `maxByteSize`:
-
-```text
-maxCapacity = floor((maxByteSize - 1) / bytesPerElement)
-```
+The requested capacity must be a safe integer greater than the current capacity when explicitly supplied. The effective capacity is capped at `maxSize - 1` elements.
 
 If the capped capacity is not greater than the current capacity, `RangeError` is thrown. An invalid handle or a borrowed block causes `Error`. The method returns `undefined`.
 
@@ -536,7 +531,7 @@ Creates a new block with independent storage and copies the source block's entir
 - Parameter: `handler`, source block handle (`number`).
 - Return: `number`, the new block's handle.
 - Invalid source handle throws `Error`.
-- Allocation constraints still apply. If the source byte size is not a valid allocation size under this allocator's `maxByteSize`, or the handle space is exhausted, the allocation error propagates.
+- Allocation constraints still apply. If the source byte size is not a valid allocation size under this allocator's `maxSize`, or the handle space is exhausted, the allocation error propagates.
 
 ### `swap(source, target)`
 
@@ -600,7 +595,7 @@ Validation is performed in this order:
 8. Payload must be a typed array of the exact constructor corresponding to the bucket type, with length equal to occupancy; otherwise, `TypeError` is thrown.
 9. Payload element width and byte length must match the selected bucket type; otherwise, `TypeError` is thrown.
 
-After validation, capacity in elements is converted to bytes and passed to `alloc()`. The payload is copied into the new block and occupancy is restored.
+After validation, capacity in elements is passed directly to `alloc()`. The allocator converts that capacity to bytes internally. The payload is copied into the new block and occupancy is restored.
 
 - Return: `number`, handle of the newly allocated block.
 - CBOR decoder errors propagate.

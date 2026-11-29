@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import Balloc from "balloc";
 
-describe("Balloc 2.0.0", () => {
+describe("Balloc 2.0.1", () => {
     describe("constructor and allocation", () => {
         it("initializes an empty registry and monotonic handler counter", () => {
             const memory = new Balloc();
@@ -9,11 +9,11 @@ describe("Balloc 2.0.0", () => {
             expect(memory.lastHandler).toBe(0);
         });
 
-        it.each([2, 4, 8, 16, 32, 64, 128])("accepts maxByteSize %i", size => {
+        it.each([2, 4, 8, 16, 32, 64, 128])("accepts maxSize %i", size => {
             expect(() => new Balloc(size)).not.toThrow();
         });
 
-        it.each([0, 1, -1, 2.5, NaN, Infinity, 0x80000001])("rejects invalid maxByteSize %s", size => {
+        it.each([0, 1, -1, 2.5, NaN, Infinity, 0x80000001])("rejects invalid maxSize %s", size => {
             expect(() => new Balloc(size)).toThrow(RangeError);
         });
 
@@ -36,13 +36,16 @@ describe("Balloc 2.0.0", () => {
             expect(memory.occupied(a)).toBe(0);
         });
 
-        it("uses the selected TypedArray and validates byte alignment", () => {
+        it("allocates element capacity independently of TypedArray width", () => {
             const memory = new Balloc(128);
             const handler = memory.alloc(16, "32u");
             expect(memory.bus[handler].dataBus).toBeInstanceOf(Uint32Array);
-            expect(memory.length(handler)).toBe(4);
-            expect(memory.byteSize(handler)).toBe(16);
-            expect(() => memory.alloc(6, "32u")).toThrow(RangeError);
+            expect(memory.length(handler)).toBe(16);
+            expect(memory.byteSize(handler)).toBe(64);
+            const sixElements = memory.alloc(6, "32u");
+            expect(memory.length(sixElements)).toBe(6);
+            expect(memory.byteSize(sixElements)).toBe(24);
+            expect(() => memory.alloc(128, "32u")).toThrow(RangeError);
         });
 
         it("uses the constructor bucket type as the default for every allocation", () => {
@@ -79,7 +82,7 @@ describe("Balloc 2.0.0", () => {
     describe("capacity management", () => {
         it("reallocates to an explicit element capacity and preserves occupied data", () => {
             const memory = new Balloc(128, "32u");
-            const handler = memory.alloc(8);
+            const handler = memory.alloc(2);
             memory.put(handler, [11, 22]);
             memory.realloc(handler, 6);
             expect(memory.length(handler)).toBe(6);
@@ -92,16 +95,17 @@ describe("Balloc 2.0.0", () => {
             const handler = memory.alloc(8);
             memory.put(handler, [7, 8]);
             memory.realloc(handler);
-            expect(memory.length(handler)).toBe(8);
+            expect(memory.length(handler)).toBe(16);
+            expect(memory.byteSize(handler)).toBe(32);
             expect(memory.pick(handler)).toEqual(new Uint16Array([7, 8]));
         });
 
-        it("limits realloc capacity using the byte limit and element width", () => {
+        it("limits realloc capacity using the element limit", () => {
             const memory = new Balloc(64, "32u");
             const handler = memory.alloc(8);
             memory.realloc(handler, 100);
-            expect(memory.length(handler)).toBe(15);
-            expect(memory.byteSize(handler)).toBe(60);
+            expect(memory.length(handler)).toBe(63);
+            expect(memory.byteSize(handler)).toBe(252);
         });
 
         it("rejects reallocations that cannot increase capacity", () => {
@@ -391,7 +395,7 @@ describe("Balloc 2.0.0", () => {
             expect(memory.pick(handler)).toEqual(new Uint8Array([1, 2, 3]));
         });
 
-        it("clone preserves byte capacity, type, occupancy and contents independently", () => {
+        it("clone preserves element capacity, type, occupancy and contents independently", () => {
             const memory = new Balloc(128);
             const original = memory.alloc(16, "32u");
             memory.put(original, [10, 20, 30]);
@@ -520,7 +524,7 @@ describe("Balloc 2.0.0", () => {
             const target = new Balloc(128);
             const restored = target.load(serialized);
             expect(target.bus[restored].dataBus).toBeInstanceOf(Uint16Array);
-            expect(target.byteSize(restored)).toBe(32);
+            expect(target.byteSize(restored)).toBe(64);
             expect(target.length(restored)).toBe(16);
             expect(target.occupied(restored)).toBe(3);
             expect(target.pick(restored)).toEqual(new Uint16Array([100, 200, 300]));

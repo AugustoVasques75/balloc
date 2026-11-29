@@ -39,7 +39,7 @@ The constructor signature changed:
 const memory = new Balloc(size, bucketSize, metadataSize);
 
 // 2.0.0
-const memory = new Balloc(maxByteSize, defaultBucketType);
+const memory = new Balloc(maxSize, defaultBucketType);
 ```
 
 | Argument | 1.x meaning | 2.0.0 meaning |
@@ -71,7 +71,7 @@ If the application previously relied on one fixed type, setting the second const
 This is a source of silent migration errors.
 
 - In 1.x, `alloc(size)` takes a minimum **number of elements**. The allocator rounds capacity up to a power of two.
-- In 2.0.0, `alloc(size, bucketType)` takes a **number of bytes**. The size must be a safe integer, at least 2, below the configured maximum, and aligned to the selected element width. Capacity is the byte size divided by bytes per element; it is not rounded to a power of two.
+- In 2.0.0, `alloc(size, bucketType)` takes a **number of elements**. The size must be a safe integer, at least 2, and below the configured maximum. The requested element count is the exact block capacity; byte conversion occurs internally.
 
 For example, allocating 100 elements of `"32u"` in 1.x requested 100 elements and reserved a power-of-two capacity of 128 elements. In 2.0.0, the equivalent initial capacity is 400 bytes:
 
@@ -80,20 +80,19 @@ For example, allocating 100 elements of `"32u"` in 1.x requested 100 elements an
 const handler = memory.alloc(100); // 100 requested elements; capacity rounded up
 
 // 2.0.0
-const handler = memory.alloc(100 * Uint32Array.BYTES_PER_ELEMENT, "32u");
-// 400 bytes, exactly 100 Uint32 elements
+const handler = memory.alloc(100, "32u");
+// 100 elements; the allocator reserves 400 bytes
 ```
 
-The default allocation is also different. In 1.x, `alloc()` defaulted to 16 elements. In 2.0.0, `alloc()` defaults to 16 bytes and `"32u"`, which provides 4 elements. Specify the size and type explicitly when preserving previous capacity matters.
+The default allocation is 16 elements, with `"32u"` as the default element type.
 
 A useful conversion for a fixed element count is:
 
 ```js
-const byteSize = elementCount * bytesPerElement;
-const handler = memory.alloc(byteSize, bucketType);
+const handler = memory.alloc(elementCount, bucketType);
 ```
 
-Validate that the resulting byte size is aligned to the element width and remains below `maxByteSize`.
+The requested element count must remain below `maxSize`; no alignment conversion is required.
 
 ## 5. Block lifecycle and resizing
 
@@ -111,7 +110,7 @@ In 2.0.0, `realloc()` and `shrink()` replace the block's backing buffer. Any pre
 Example of explicit resizing in 2.0.0:
 
 ```js
-const handler = memory.alloc(64, "32u"); // 16 elements
+const handler = memory.alloc(16, "32u"); // 16 elements
 memory.put(handler, [10, 20, 30, 40]);
 memory.realloc(handler, 32);             // 32 elements
 memory.shrink(handler);                  // capacity based on occupancy
@@ -175,7 +174,7 @@ Migration procedure:
 1. Keep a reader or executable environment using the exact 1.x version that produced the data.
 2. Decode each legacy artifact with that version.
 3. Extract the logical records or occupied typed-array values and their element type.
-4. Allocate a corresponding block in 2.0.0, accounting for the new byte-based `alloc()` argument.
+4. Allocate a corresponding block in 2.0.0, using the element-based `alloc()` argument.
 5. Populate the new block and serialize it using 2.0.0 `dump()`.
 6. Verify element type, ordering, occupancy, and application-level meaning after round-trip restoration.
 
@@ -193,7 +192,7 @@ The adapter's return value is passed through unchanged in 2.0.0; it is not valid
 - [ ] Replace the old constructor's initial-heap interpretation with an intentional 2.0.0 maximum-allocation limit.
 - [ ] Remove the obsolete third constructor argument.
 - [ ] Decide whether to set a constructor-level default bucket type or specify a type per allocation.
-- [ ] Convert every `alloc()` request from element counts to byte sizes.
+- [ ] Keep allocation requests as element counts; byte conversion is internal.
 - [ ] Recalculate expected capacities; 2.0.0 does not round allocation capacity to a power of two.
 - [ ] Review `realloc()` calls: explicit sizes are element counts in 2.0.0.
 - [ ] Replace `fill()` calls that intended full occupancy with `fillAll()`.
