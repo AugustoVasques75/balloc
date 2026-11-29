@@ -24,7 +24,7 @@ The main migration tasks are:
 | Reuse | Freed regions and headers can be recycled. | Freed handles are invalidated and never reused. |
 | Compaction | `gc()` compacts live regions in the shared heap. | No shared heap or compaction operation exists. |
 | Handle | Encodes an 11-bit generation and a 32-bit header address. | Monotonically increasing numeric identifier in the unsigned 32-bit range. |
-| Block capacity | Rounded to a power of two in elements. | Determined by the requested byte size and element width. |
+| Block capacity | Rounded to a power of two in elements. | Exactly the requested number of elements. |
 
 In 1.x, a block was a region inside allocator-owned storage. In 2.0.0, a block is an independently allocated typed view over its own buffer. Operations that previously depended on moving, recycling, or compacting regions must be redesigned around the lifetime of each block.
 
@@ -59,9 +59,9 @@ Example:
 const memory = new Balloc(65535, "16u", 1024);
 const handler = memory.alloc(100); // requested element count
 
-// 2.0.0: optional default type; alloc() size is in bytes.
+// 2.0.0: optional default type; alloc() size is in elements.
 const memory = new Balloc(0x80000000, "16u");
-const handler = memory.alloc(200); // 200 bytes = 100 Uint16 elements
+const handler = memory.alloc(100); // 100 Uint16 elements
 ```
 
 If the application previously relied on one fixed type, setting the second constructor argument in 2.0.0 preserves that policy. If the application needs mixed element types, leave it null and pass a type to each allocation.
@@ -73,7 +73,7 @@ This is a source of silent migration errors.
 - In 1.x, `alloc(size)` takes a minimum **number of elements**. The allocator rounds capacity up to a power of two.
 - In 2.0.0, `alloc(size, bucketType)` takes a **number of elements**. The size must be a safe integer, at least 2, and below the configured maximum. The requested element count is the exact block capacity; byte conversion occurs internally.
 
-For example, allocating 100 elements of `"32u"` in 1.x requested 100 elements and reserved a power-of-two capacity of 128 elements. In 2.0.0, the equivalent initial capacity is 400 bytes:
+For example, allocating 100 elements of `"32u"` in 1.x requested 100 elements and reserved a power-of-two capacity of 128 elements. In 2.0.0, the equivalent initial capacity is 100 elements (400 bytes):
 
 ```js
 // 1.x
@@ -100,7 +100,7 @@ The lifecycle methods remain recognizable, but their storage effects differ.
 
 | Operation | Migration notes |
 |---|---|
-| `alloc()` | Revisit size units and bucket type; see the previous section. |
+| `alloc()` | Keep the requested capacity in elements; select the required bucket type. |
 | `realloc(handler)` | In 1.x, capacity doubled by one power-of-two step. In 2.0.0, omitted `newSize` doubles element capacity; an explicit `newSize` is the requested capacity in **elements**, not bytes. |
 | `shrink(handler)` | Both versions reduce capacity based on occupancy. In 2.0.0, a new buffer is allocated and occupied elements are copied; there is no released region to recycle. |
 | `free(handler)` | Both invalidate the handle. In 2.0.0, the block registry entry is removed and that numeric handle is never reused. |

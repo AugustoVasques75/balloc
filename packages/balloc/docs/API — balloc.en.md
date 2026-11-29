@@ -531,7 +531,7 @@ Creates a new block with independent storage and copies the source block's entir
 - Parameter: `handler`, source block handle (`number`).
 - Return: `number`, the new block's handle.
 - Invalid source handle throws `Error`.
-- Allocation constraints still apply. If the source byte size is not a valid allocation size under this allocator's `maxSize`, or the handle space is exhausted, the allocation error propagates.
+- Allocation constraints still apply. If the source element capacity is not valid under this allocator's `maxSize`, or the handle space is exhausted, the allocation error propagates.
 
 ### `swap(source, target)`
 

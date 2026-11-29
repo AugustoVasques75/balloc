@@ -48,7 +48,7 @@ var Balloc = class {
    * when alloc() is called.
    *
    * @param {number|null} [size=0x80000000] Limit used to validate
-   * the size requested by alloc(). Must be a safe integer
+   * the maximum allocation capacity in elements. Must be a safe integer
    * between 2 and 0x80000000.
    * @param {BucketType|null} [bucketSize=null] Default bucket type.
    * When set, it takes precedence over bucketType in alloc().
@@ -68,15 +68,14 @@ var Balloc = class {
   /**
    * Allocates a memory block and returns its handle.
    *
-   * size specifies the ArrayBuffer size in bytes. The typed view is
-   * selected by bucketType and contains the number of elements
-   * that fit this buffer size. If the instance has
-   * bucketSize set, it takes precedence over bucketType.
+   * size specifies the allocation capacity in elements. The ArrayBuffer
+   * size is calculated internally from the selected bucket type. If the
+   * instance has bucketSize set, it takes precedence over bucketType.
    *
    * Each allocation receives a monotonic handle that is never reused. The identifier
    * space is limited to 32 unsigned bits.
    *
-   * @param {number} [size=16] ArrayBuffer size in bytes. Must be
+   * @param {number} [size=16] Allocation capacity in elements. Must be
    * a safe integer greater than or equal to 2 and less than maxSize.
    * @param {BucketType} [bucketType="32u"] Typed view type.
    * @returns {number} Handle of the allocated block.
