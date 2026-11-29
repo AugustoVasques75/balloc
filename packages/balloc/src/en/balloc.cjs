@@ -86,7 +86,7 @@ var Balloc = class {
     if (!BUCKET_MAPPING[bucketType]) {
       throw new RangeError(`bucketSize must be in ([ 8 || 16 || 32 || 64][ u || i ]) || ([ 16 || 32 || 64][ f ]) but I found ${bucketType}`);
     }
-    if (!Number.isSafeInteger(size) || size < 2 || size >= this.maxSize) throw new RangeError(`Parameter size must be an aligned integer in range [2, ${this.maxSize}) for ${bucketType}`);
+    if (!Number.isSafeInteger(size) || size < 2 || size >= this.maxSize) throw new RangeError(`Parameter size must be an integer in range [2, ${this.maxSize}) for ${bucketType}`);
     if (this.lastHandler >= 4294967295) throw new RangeError("Handler space exhausted");
     const newHandler = ++this.lastHandler;
     const dataBuffer = new ArrayBuffer(size * (BUCKET_MAPPING[bucketType].bits / 8));
@@ -103,8 +103,7 @@ var Balloc = class {
    * Replaces a block's storage with a buffer of greater capacity.
    *
    * newSize is expressed in elements. If omitted or null, the capacity
-   * doubles; the result is capped by maxSize converted to
-   * elements according to BYTES_PER_ELEMENT. The occupied elements are
+   * doubles; the result is capped by maxSize. The occupied elements are
    * copied to the new buffer.
    *
    * @param {number} handler Block handle.
@@ -735,10 +734,8 @@ var Balloc = class {
   /**
    * Creates an independent copy of a block.
    *
-   * The original view size is passed to alloc() as a size in bytes.
-   * For types with more than one byte per element, the resulting capacity
-   * may be smaller than the original; in that case, set() may throw a RangeError
-   * when attempting to copy the entire view. The view's elements are copied,
+   * The original view length is passed to alloc() as a capacity in elements.
+   * The view's elements are copied,
    * including those outside the occupied region.
    *
    * The new block receives its own handle.

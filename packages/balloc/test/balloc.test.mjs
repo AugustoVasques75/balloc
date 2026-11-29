@@ -316,7 +316,7 @@ describe("Balloc 2.0.1", () => {
             const handler = memory.alloc(8);
             memory.fillAll(handler, 1234);
             expect(memory.occupied(handler)).toBe(memory.length(handler));
-            expect(memory.pick(handler)).toEqual(new Uint16Array([1234, 1234, 1234, 1234]));
+            expect(memory.pick(handler)).toEqual(new Uint16Array([1234, 1234, 1234, 1234, 1234, 1234, 1234, 1234]));
         });
 
         it("indexOf and lastIndexOf search only occupied values", () => {
@@ -525,7 +525,7 @@ describe("Balloc 2.0.1", () => {
             const restored = target.load(serialized);
             expect(target.bus[restored].dataBus).toBeInstanceOf(Uint16Array);
             expect(target.byteSize(restored)).toBe(64);
-            expect(target.length(restored)).toBe(16);
+            expect(target.length(restored)).toBe(32);
             expect(target.occupied(restored)).toBe(3);
             expect(target.pick(restored)).toEqual(new Uint16Array([100, 200, 300]));
         });

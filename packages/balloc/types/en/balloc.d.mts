@@ -64,8 +64,7 @@ export default class Balloc {
      * Replaces a block's storage with a buffer of greater capacity.
      *
      * newSize is expressed in elements. If omitted or null, the capacity
-     * doubles; the result is capped by maxSize converted to
-     * elements according to BYTES_PER_ELEMENT. The occupied elements are
+     * doubles; the result is capped by maxSize. The occupied elements are
      * copied to the new buffer.
      *
      * @param {number} handler Block handle.
@@ -440,9 +439,7 @@ export default class Balloc {
      * Creates an independent copy of a block.
      *
      * The original view length is passed to alloc() as a capacity in elements.
-     * For types with more than one byte per element, the resulting capacity
-     * may be smaller than the original; in that case, set() may throw a RangeError
-     * when attempting to copy the entire view. The view's elements are copied,
+     * The view's elements are copied,
      * including those outside the occupied region.
      *
      * The new block receives its own handle.
