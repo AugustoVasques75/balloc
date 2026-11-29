@@ -18,7 +18,6 @@
     "types/",
     "LICENSE",
     "README.MD",
-    "README.en.md",
     "CHANGELOG.md"
   ],
   "exports": {
