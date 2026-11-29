@@ -48,7 +48,7 @@ var Balloc = class {
    * when alloc() is called.
    *
    * @param {number|null} [size=0x80000000] Limit used to validate
-   * the size requested by alloc(). Must be a safe integer
+   * the maximum allocation capacity in elements. Must be a safe integer
    * between 2 and 0x80000000.
    * @param {BucketType|null} [bucketSize=null] Default bucket type.
    * When set, it takes precedence over bucketType in alloc().
@@ -60,7 +60,7 @@ var Balloc = class {
     if (bucketSize !== null && !BUCKET_MAPPING[bucketSize]) {
       throw new RangeError(`bucketSize must be in ([ 8 || 16 || 32 || 64][ u || i ]) || ([ 16 || 32 || 64][ f ]) but I found ${bucketSize}`);
     }
-    this.maxByteSize = size;
+    this.maxSize = size;
     this.bucketSize = bucketSize;
     this.bus = /* @__PURE__ */ Object.create(null);
     this.lastHandler = 0;
@@ -68,16 +68,15 @@ var Balloc = class {
   /**
    * Allocates a memory block and returns its handle.
    *
-   * size specifies the ArrayBuffer size in bytes. The typed view is
-   * selected by bucketType and contains the number of elements
-   * that fit this buffer size. If the instance has
-   * bucketSize set, it takes precedence over bucketType.
+   * size specifies the allocation capacity in elements. The ArrayBuffer
+   * size is calculated internally from the selected bucket type. If the
+   * instance has bucketSize set, it takes precedence over bucketType.
    *
    * Each allocation receives a monotonic handle that is never reused. The identifier
    * space is limited to 32 unsigned bits.
    *
-   * @param {number} [size=16] ArrayBuffer size in bytes. Must be
-   * a safe integer greater than or equal to 2 and less than maxByteSize.
+   * @param {number} [size=16] Allocation capacity in elements. Must be
+   * a safe integer greater than or equal to 2 and less than maxSize.
    * @param {BucketType} [bucketType="32u"] Typed view type.
    * @returns {number} Handle of the allocated block.
    * @throws {RangeError} If the bucket type or size is invalid.
@@ -87,10 +86,10 @@ var Balloc = class {
     if (!BUCKET_MAPPING[bucketType]) {
       throw new RangeError(`bucketSize must be in ([ 8 || 16 || 32 || 64][ u || i ]) || ([ 16 || 32 || 64][ f ]) but I found ${bucketType}`);
     }
-    if (!Number.isSafeInteger(size) || size < 2 || size >= this.maxByteSize || size % (BUCKET_MAPPING[bucketType].bits / 8) !== 0) throw new RangeError(`Parameter size must be an aligned integer in range [2, ${this.maxByteSize}) for ${bucketType}`);
+    if (!Number.isSafeInteger(size) || size < 2 || size >= this.maxSize) throw new RangeError(`Parameter size must be an integer in range [2, ${this.maxSize}) for ${bucketType}`);
     if (this.lastHandler >= 4294967295) throw new RangeError("Handler space exhausted");
     const newHandler = ++this.lastHandler;
-    const dataBuffer = new ArrayBuffer(size);
+    const dataBuffer = new ArrayBuffer(size * (BUCKET_MAPPING[bucketType].bits / 8));
     const dataBus = new globalThis[`${BUCKET_MAPPING[bucketType].type}Array`](dataBuffer);
     const newPack = this.bus[newHandler] = /* @__PURE__ */ Object.create(null);
     newPack.bucketType = bucketType;
@@ -104,8 +103,7 @@ var Balloc = class {
    * Replaces a block's storage with a buffer of greater capacity.
    *
    * newSize is expressed in elements. If omitted or null, the capacity
-   * doubles; the result is capped by maxByteSize converted to
-   * elements according to BYTES_PER_ELEMENT. The occupied elements are
+   * doubles; the result is capped by maxSize. The occupied elements are
    * copied to the new buffer.
    *
    * @param {number} handler Block handle.
@@ -121,7 +119,7 @@ var Balloc = class {
     if (pack.borrowed) throw new Error("Block is borrowed");
     const oldCapacity = pack.dataBus.length;
     if (newSize !== null && (!Number.isSafeInteger(newSize) || newSize <= oldCapacity)) throw new RangeError("Invalid reallocation size");
-    const maxCapacity = Math.floor((this.maxByteSize - 1) / pack.dataBus.BYTES_PER_ELEMENT);
+    const maxCapacity = this.maxSize - 1;
     const newCapacity = Math.min(newSize ?? oldCapacity * 2, maxCapacity);
     if (newCapacity <= oldCapacity) throw new RangeError("Invalid reallocation size");
     const newBuffer = new ArrayBuffer(newCapacity * pack.dataBus.BYTES_PER_ELEMENT);
@@ -736,10 +734,8 @@ var Balloc = class {
   /**
    * Creates an independent copy of a block.
    *
-   * The original view size is passed to alloc() as a size in bytes.
-   * For types with more than one byte per element, the resulting capacity
-   * may be smaller than the original; in that case, set() may throw a RangeError
-   * when attempting to copy the entire view. The view's elements are copied,
+   * The original view length is passed to alloc() as a capacity in elements.
+   * The view's elements are copied,
    * including those outside the occupied region.
    *
    * The new block receives its own handle.
@@ -751,7 +747,7 @@ var Balloc = class {
   clone(handler) {
     if (!Object.hasOwn(this.bus, handler)) throw new Error("Invalid or corrupted handle");
     const pack = this.bus[handler];
-    const cloned = this.alloc(pack.dataBus.byteLength, pack.bucketType);
+    const cloned = this.alloc(pack.dataBus.length, pack.bucketType);
     const clonePack = this.bus[cloned];
     clonePack.dataBus.set(pack.dataBus);
     clonePack.occupied = pack.occupied;
@@ -854,7 +850,7 @@ var Balloc = class {
     if (payload.BYTES_PER_ELEMENT !== bytesPerElement || payload.byteLength !== envelope.occupied * bytesPerElement) {
       throw new TypeError("Serialized payload has an invalid element size");
     }
-    const handler = this.alloc(envelope.capacity * bytesPerElement, envelope.bucketType);
+    const handler = this.alloc(envelope.capacity, envelope.bucketType);
     const pack = this.bus[handler];
     pack.dataBus.set(payload);
     pack.occupied = envelope.occupied;

@@ -24,7 +24,7 @@ The main migration tasks are:
 | Reuse | Freed regions and headers can be recycled. | Freed handles are invalidated and never reused. |
 | Compaction | `gc()` compacts live regions in the shared heap. | No shared heap or compaction operation exists. |
 | Handle | Encodes an 11-bit generation and a 32-bit header address. | Monotonically increasing numeric identifier in the unsigned 32-bit range. |
-| Block capacity | Rounded to a power of two in elements. | Determined by the requested byte size and element width. |
+| Block capacity | Rounded to a power of two in elements. | Exactly the requested number of elements. |
 
 In 1.x, a block was a region inside allocator-owned storage. In 2.0.0, a block is an independently allocated typed view over its own buffer. Operations that previously depended on moving, recycling, or compacting regions must be redesigned around the lifetime of each block.
 
@@ -39,12 +39,12 @@ The constructor signature changed:
 const memory = new Balloc(size, bucketSize, metadataSize);
 
 // 2.0.0
-const memory = new Balloc(maxByteSize, defaultBucketType);
+const memory = new Balloc(maxSize, defaultBucketType);
 ```
 
 | Argument | 1.x meaning | 2.0.0 meaning |
 |---|---|---|
-| First | Initial `dataBus` capacity in bytes; default `65535`. | Upper bound used to validate allocation sizes; default `0x80000000`. |
+| First | Initial `dataBus` capacity in bytes; default `65535`. | Upper bound used to validate allocation capacities in elements; default `0x80000000`. |
 | Second | Required allocator-wide element type; default `"32u"`. | Optional default element type; default `null`. When null, each `alloc()` call defaults to `"32u"`. |
 | Third | Initial `controlBus` capacity in bytes; default `1024`. | Removed. |
 
@@ -59,9 +59,9 @@ Example:
 const memory = new Balloc(65535, "16u", 1024);
 const handler = memory.alloc(100); // requested element count
 
-// 2.0.0: optional default type; alloc() size is in bytes.
+// 2.0.0: optional default type; alloc() size is in elements.
 const memory = new Balloc(0x80000000, "16u");
-const handler = memory.alloc(200); // 200 bytes = 100 Uint16 elements
+const handler = memory.alloc(100); // 100 Uint16 elements
 ```
 
 If the application previously relied on one fixed type, setting the second constructor argument in 2.0.0 preserves that policy. If the application needs mixed element types, leave it null and pass a type to each allocation.
@@ -71,29 +71,28 @@ If the application previously relied on one fixed type, setting the second const
 This is a source of silent migration errors.
 
 - In 1.x, `alloc(size)` takes a minimum **number of elements**. The allocator rounds capacity up to a power of two.
-- In 2.0.0, `alloc(size, bucketType)` takes a **number of bytes**. The size must be a safe integer, at least 2, below the configured maximum, and aligned to the selected element width. Capacity is the byte size divided by bytes per element; it is not rounded to a power of two.
+- In 2.0.0, `alloc(size, bucketType)` takes a **number of elements**. The size must be a safe integer, at least 2, and below the configured maximum. The requested element count is the exact block capacity; byte conversion occurs internally.
 
-For example, allocating 100 elements of `"32u"` in 1.x requested 100 elements and reserved a power-of-two capacity of 128 elements. In 2.0.0, the equivalent initial capacity is 400 bytes:
+For example, allocating 100 elements of `"32u"` in 1.x requested 100 elements and reserved a power-of-two capacity of 128 elements. In 2.0.0, the equivalent initial capacity is 100 elements (400 bytes):
 
 ```js
 // 1.x
 const handler = memory.alloc(100); // 100 requested elements; capacity rounded up
 
 // 2.0.0
-const handler = memory.alloc(100 * Uint32Array.BYTES_PER_ELEMENT, "32u");
-// 400 bytes, exactly 100 Uint32 elements
+const handler = memory.alloc(100, "32u");
+// 100 elements; the allocator reserves 400 bytes
 ```
 
-The default allocation is also different. In 1.x, `alloc()` defaulted to 16 elements. In 2.0.0, `alloc()` defaults to 16 bytes and `"32u"`, which provides 4 elements. Specify the size and type explicitly when preserving previous capacity matters.
+The default allocation is 16 elements, with `"32u"` as the default element type.
 
 A useful conversion for a fixed element count is:
 
 ```js
-const byteSize = elementCount * bytesPerElement;
-const handler = memory.alloc(byteSize, bucketType);
+const handler = memory.alloc(elementCount, bucketType);
 ```
 
-Validate that the resulting byte size is aligned to the element width and remains below `maxByteSize`.
+The requested element count must remain below `maxSize`; no alignment conversion is required.
 
 ## 5. Block lifecycle and resizing
 
@@ -101,7 +100,7 @@ The lifecycle methods remain recognizable, but their storage effects differ.
 
 | Operation | Migration notes |
 |---|---|
-| `alloc()` | Revisit size units and bucket type; see the previous section. |
+| `alloc()` | Keep the requested capacity in elements; select the required bucket type. |
 | `realloc(handler)` | In 1.x, capacity doubled by one power-of-two step. In 2.0.0, omitted `newSize` doubles element capacity; an explicit `newSize` is the requested capacity in **elements**, not bytes. |
 | `shrink(handler)` | Both versions reduce capacity based on occupancy. In 2.0.0, a new buffer is allocated and occupied elements are copied; there is no released region to recycle. |
 | `free(handler)` | Both invalidate the handle. In 2.0.0, the block registry entry is removed and that numeric handle is never reused. |
@@ -111,7 +110,7 @@ In 2.0.0, `realloc()` and `shrink()` replace the block's backing buffer. Any pre
 Example of explicit resizing in 2.0.0:
 
 ```js
-const handler = memory.alloc(64, "32u"); // 16 elements
+const handler = memory.alloc(16, "32u"); // 16 elements
 memory.put(handler, [10, 20, 30, 40]);
 memory.realloc(handler, 32);             // 32 elements
 memory.shrink(handler);                  // capacity based on occupancy
@@ -175,7 +174,7 @@ Migration procedure:
 1. Keep a reader or executable environment using the exact 1.x version that produced the data.
 2. Decode each legacy artifact with that version.
 3. Extract the logical records or occupied typed-array values and their element type.
-4. Allocate a corresponding block in 2.0.0, accounting for the new byte-based `alloc()` argument.
+4. Allocate a corresponding block in 2.0.0, using the element-based `alloc()` argument.
 5. Populate the new block and serialize it using 2.0.0 `dump()`.
 6. Verify element type, ordering, occupancy, and application-level meaning after round-trip restoration.
 
@@ -193,7 +192,7 @@ The adapter's return value is passed through unchanged in 2.0.0; it is not valid
 - [ ] Replace the old constructor's initial-heap interpretation with an intentional 2.0.0 maximum-allocation limit.
 - [ ] Remove the obsolete third constructor argument.
 - [ ] Decide whether to set a constructor-level default bucket type or specify a type per allocation.
-- [ ] Convert every `alloc()` request from element counts to byte sizes.
+- [ ] Keep allocation requests as element counts; byte conversion is internal.
 - [ ] Recalculate expected capacities; 2.0.0 does not round allocation capacity to a power of two.
 - [ ] Review `realloc()` calls: explicit sizes are element counts in 2.0.0.
 - [ ] Replace `fill()` calls that intended full occupancy with `fillAll()`.

@@ -95,7 +95,7 @@ The bundle exposes the allocator as `window.Balloc`.
 
 ## Basic usage
 
-The constructor accepts a maximum allocation size in bytes and an optional default element type.
+The constructor accepts a maximum allocation capacity in elements and an optional default element type.
 
 ```js
 import Balloc from "balloc";
@@ -114,20 +114,20 @@ console.log(memory.pick(handler));     // Uint32Array [10, 20, 30]
 memory.free(handler);
 ```
 
-The `alloc()` size is expressed in **bytes**. The resulting typed array contains as many elements as fit in that buffer. The default allocation size is 16 bytes and the default element type is `32u`.
+The `alloc()` size is expressed in **elements**, regardless of the selected typed-array width. The default allocation capacity is 16 elements and the default element type is `32u`.
 
 ## Constructor
 
 ```js
-new Balloc(maxByteSize, bucketSize)
+new Balloc(maxSize, bucketSize)
 ```
 
 | Parameter | Type | Default | Description |
 |---|---|---:|---|
-| `maxByteSize` | `number` | `0x80000000` | Upper bound used to validate allocation sizes, in bytes. |
+| `maxSize` | `number` | `0x80000000` | Upper bound used to validate allocation capacities, in elements. |
 | `bucketSize` | `BucketType | null` | `null` | Optional default element type. When set, it overrides the type passed to `alloc()`. |
 
-`maxByteSize` must be a safe integer in the range `[2, 0x80000000]`.
+`maxSize` must be a safe integer in the range `[2, 0x80000000]`.
 
 ## Element types
 
@@ -152,7 +152,7 @@ const handler = memory.alloc(size, bucketType);
 
 | Argument | Type | Default | Description |
 |---|---|---:|---|
-| `size` | `number` | `16` | Allocation size in bytes. Must be aligned to the selected element width. |
+| `size` | `number` | `16` | Allocation capacity in elements. |
 | `bucketType` | `BucketType` | `"32u"` | Element type used by the block, unless the constructor defines a default type. |
 
 Each successful allocation receives a new numeric handle. Handles increase monotonically and are not reused after `free()`.
