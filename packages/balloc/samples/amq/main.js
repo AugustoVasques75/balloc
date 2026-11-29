@@ -1,4 +1,4 @@
-import Balloc from "../../src/en/balloc.mjs";
+import Balloc from "balloc";
 
 // --- Suas classes e funções de Hash / AMQ ---
 
