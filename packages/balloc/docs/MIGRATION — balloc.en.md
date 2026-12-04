@@ -45,12 +45,12 @@ const memory = new Balloc(maxSize, defaultBucketType);
 | Argument | 1.x meaning | 2.0.0 meaning |
 |---|---|---|
 | First | Initial `dataBus` capacity in bytes; default `65535`. | Upper bound used to validate allocation capacities in elements; default `0x80000000`. |
-| Second | Required allocator-wide element type; default `"32u"`. | Optional default element type; default `null`. When null, each `alloc()` call defaults to `"32u"`. |
+| Second | Required allocator-wide element type; default `"32u"`. | Optional fixed bucket type; default `null`. When set, it overrides the `bucketType` passed to `alloc()` and requires restored blocks to use the same type. When `null`, each `alloc()` call defaults to `"32u"` and may select another type. |
 | Third | Initial `controlBus` capacity in bytes; default `1024`. | Removed. |
 
 The first argument is particularly important: a value that limited the initial heap in 1.x now limits individual allocation requests in 2.0.0. It no longer preallocates a shared heap. Do not carry the old value forward without deciding what maximum block size the application actually needs.
 
-The second argument remains a bucket identifier, but 2.0.0 allows the type to be selected per allocation unless a constructor-level default is supplied.
+The second argument remains a bucket identifier. When non-null, it fixes the bucket type for the allocator instance, overriding any `bucketType` passed to `alloc()` and requiring `load()` to restore blocks with the same type. When `null`, each allocation can select its own type (defaulting to `"32u"`).
 
 Example:
 
