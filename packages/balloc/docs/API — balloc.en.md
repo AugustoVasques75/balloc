@@ -31,6 +31,8 @@ Creates an allocator instance. The constructor stores the allocation-size limit 
 | `size` | `number \| null` | `null` | Maximum permitted allocation capacity, in elements. `null` is normalized to `0x80000000`. |
 | `bucketSize` | `BucketType \| null` | `null` | Optional fixed bucket type. When set, it overrides the type passed to `alloc()` and requires restored blocks to use the same type. When `null`, each allocation can use its own type. |
 
+**Compatibility note:** In Balloc 1.x, `bucketSize` defined a single element type for the allocator. In 2.0.0, the same constraint can be preserved by setting `bucketSize` in the constructor. All allocated and restored blocks must then use that type. If `bucketSize` is `null`, each allocation can use a different type.
+
 Validation:
 
 - `size` must be a safe integer in the inclusive range `[2, 0x80000000]`.
