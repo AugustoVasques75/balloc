@@ -125,7 +125,7 @@ new Balloc(maxSize, bucketSize)
 | Parameter | Type | Default | Description |
 |---|---|---:|---|
 | `maxSize` | `number` | `0x80000000` | Upper bound used to validate allocation capacities, in elements. |
-| `bucketSize` | `BucketType | null` | `null` | Optional default element type. When set, it overrides the type passed to `alloc()`. |
+| `bucketSize` | `BucketType \| null` | `null` | Optional fixed bucket type. When set, it overrides the type passed to `alloc()` and requires restored blocks to use the same type. When `null`, each allocation can use its own type. |
 
 `maxSize` must be a safe integer in the range `[2, 0x80000000]`.
 
