@@ -52,6 +52,8 @@ The first argument is particularly important: a value that limited the initial h
 
 The second argument remains a bucket identifier. When non-null, it fixes the bucket type for the allocator instance, overriding any `bucketType` passed to `alloc()` and requiring `load()` to restore blocks with the same type. When `null`, each allocation can select its own type (defaulting to `"32u"`).
 
+**Compatibility note:** In Balloc 1.x, `bucketSize` defined a single element type for the allocator. In 2.0.0, the same constraint can be preserved by setting `bucketSize` in the constructor. All allocated and restored blocks must then use that type. If `bucketSize` is `null`, each allocation can use a different type.
+
 Example:
 
 ```js
