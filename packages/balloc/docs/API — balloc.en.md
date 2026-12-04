@@ -29,7 +29,7 @@ Creates an allocator instance. The constructor stores the allocation-size limit 
 | Parameter | Type | Default | Description |
 |---|---|---:|---|
 | `size` | `number \| null` | `null` | Maximum permitted allocation capacity, in elements. `null` is normalized to `0x80000000`. |
-| `bucketSize` | `BucketType \| null` | `null` | Optional default type for all blocks allocated by this instance. |
+| `bucketSize` | `BucketType \| null` | `null` | Optional fixed bucket type. When set, it overrides the type passed to `alloc()` and requires restored blocks to use the same type. When `null`, each allocation can use its own type. |
 
 Validation:
 
